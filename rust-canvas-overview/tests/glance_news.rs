@@ -326,6 +326,7 @@ fn render_shows_counts_and_announcements_empty_state() {
 fn render_lists_announcements() {
     let section = NewsSection {
         announcements: vec![AnnouncementItem {
+            id: 7,
             course_id: 1,
             course: "TDA555".to_string(),
             title: "Welcome".to_string(),

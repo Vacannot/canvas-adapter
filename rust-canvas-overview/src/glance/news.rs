@@ -16,6 +16,8 @@ const EXCERPT_MAX_CHARS: usize = 160;
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct AnnouncementItem {
+    /// Canvas discussion-topic id (announcements are discussion topics); `0` if Canvas omitted it.
+    pub id: i64,
     pub course_id: i64,
     pub course: String,
     pub title: String,
@@ -44,6 +46,8 @@ pub struct NewsSection {
 
 #[derive(Debug, Deserialize)]
 struct RawAnnouncement {
+    #[serde(default)]
+    id: i64,
     #[serde(default)]
     title: String,
     #[serde(default)]
@@ -136,6 +140,7 @@ async fn fetch_announcements(
                 .and_then(course_id_from_context_code)
                 .unwrap_or(0);
             AnnouncementItem {
+                id: announcement.id,
                 course_id,
                 course: ctx.course_label(course_id),
                 title: announcement.title,

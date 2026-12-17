@@ -6,6 +6,12 @@
 //!   router without binding a socket, so tests can drive it with `tower::ServiceExt::oneshot`.
 //! - Routes: `GET /` (web/index.html), `GET /assets/style.css`, `GET /assets/app.js`,
 //!   `GET /api/config`, `GET /api/dashboard`. Assets are embedded with `include_str!`.
+//! - Phase 4: `detail` (Worker J) and `chat` (Worker K) add their routes through
+//!   `detail::router()` / `chat::router()`; they share `AppState`, `check_host` and
+//!   `cached_dashboard` from this module.
+
+pub mod chat;
+pub(crate) mod detail;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -44,6 +50,8 @@ pub struct ServeOptions {
     pub defaults: DashboardOptions,
     /// Canvas base URL (e.g. `https://canvas.example.edu`), reported to the page for course links.
     pub canvas_base_url: String,
+    /// Chat backend settings; `None` disables the chat panel.
+    pub chat: Option<chat::ChatSettings>,
 }
 
 /// Cached dashboard entry.
@@ -53,22 +61,45 @@ struct CacheEntry {
     expires: Instant,
 }
 
-/// Shared application state.
+/// Shared application state (also used by the `detail` and `chat` submodules).
 #[derive(Clone)]
-struct AppState {
-    client: Arc<CanvasClient>,
-    opts: ServeOptions,
+pub(crate) struct AppState {
+    pub(crate) client: Arc<CanvasClient>,
+    pub(crate) opts: ServeOptions,
     cache: Arc<Mutex<HashMap<String, CacheEntry>>>,
 }
 
-#[derive(Debug, Deserialize)]
-struct DashboardQuery {
-    days: Option<String>,
-    days_back: Option<String>,
-    late_since: Option<String>,
-    all_courses: Option<bool>,
-    sections: Option<String>,
-    fresh: Option<u8>,
+/// Error response used by every API route: a status plus `{"error": "..."}`.
+pub(crate) type ApiError = (StatusCode, Json<serde_json::Value>);
+
+pub(crate) fn api_error(status: StatusCode, message: impl Into<String>) -> ApiError {
+    (status, Json(serde_json::json!({ "error": message.into() })))
+}
+
+/// Reject requests whose Host header is not `127.0.0.1:<port>` / `localhost:<port>`
+/// (DNS-rebinding guard). Call first in every `/api/*` handler.
+pub(crate) fn check_host(headers: &HeaderMap, state: &AppState) -> Result<(), ApiError> {
+    if validate_host_header(headers, state.opts.port) {
+        Ok(())
+    } else {
+        Err(api_error(StatusCode::FORBIDDEN, "Invalid Host header"))
+    }
+}
+
+/// Placeholder handler for Phase 4 routes that are not implemented yet.
+pub(crate) async fn not_implemented() -> ApiError {
+    api_error(StatusCode::NOT_IMPLEMENTED, "not implemented yet")
+}
+
+/// Query parameters of `/api/dashboard` (all optional; defaults come from `ServeOptions`).
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct DashboardQuery {
+    pub(crate) days: Option<String>,
+    pub(crate) days_back: Option<String>,
+    pub(crate) late_since: Option<String>,
+    pub(crate) all_courses: Option<bool>,
+    pub(crate) sections: Option<String>,
+    pub(crate) fresh: Option<u8>,
 }
 
 #[derive(Debug, Serialize)]
@@ -184,6 +215,25 @@ async fn serve_sample() -> impl IntoResponse {
         .unwrap()
 }
 
+fn json_asset(body: &'static str) -> axum::response::Response {
+    axum::response::Response::builder()
+        .header("Content-Type", "application/json")
+        .header("Cache-Control", "no-store")
+        .header("X-Content-Type-Options", "nosniff")
+        .body(body.into())
+        .unwrap()
+}
+
+/// Synthetic assignment detail for `/?sample` (Worker L fills the file; no real data).
+async fn serve_sample_assignment() -> impl IntoResponse {
+    json_asset(include_str!("../../web/sample-assignment.json"))
+}
+
+/// Synthetic announcement detail for `/?sample` (Worker L fills the file; no real data).
+async fn serve_sample_announcement() -> impl IntoResponse {
+    json_asset(include_str!("../../web/sample-announcement.json"))
+}
+
 async fn serve_style() -> impl IntoResponse {
     axum::response::Response::builder()
         .header("Content-Type", "text/css; charset=utf-8")
@@ -244,74 +294,10 @@ async fn api_dashboard(
     headers: HeaderMap,
     State(state): State<AppState>,
     Query(query): Query<DashboardQuery>,
-) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
-    if !validate_host_header(&headers, state.opts.port) {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "Invalid Host header" })),
-        ));
-    }
-
-    let fresh = query.fresh.unwrap_or(0) == 1;
-
-    let dashboard_opts = match build_dashboard_opts(&query, &state.opts.defaults) {
-        Ok(opts) => opts,
-        Err(err) => {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": err })),
-            ));
-        }
-    };
-
-    let cache_key = build_cache_key(&query, &state.opts.defaults);
-
-    // Check cache first (unless fresh=1)
-    if !fresh {
-        let cache = state.cache.lock().await;
-        if let Some(entry) = cache.get(&cache_key) {
-            if entry.expires > Instant::now() {
-                let mut response = Json(entry.value.clone()).into_response();
-                response
-                    .headers_mut()
-                    .insert("Cache-Control", HeaderValue::from_static("no-store"));
-                response.headers_mut().insert(
-                    "X-Content-Type-Options",
-                    HeaderValue::from_static("nosniff"),
-                );
-                return Ok(Json(entry.value.clone()));
-            }
-        }
-    }
-
-    // Build dashboard
-    let dashboard = match build_dashboard(&state.client, &dashboard_opts).await {
-        Ok(d) => d,
-        Err(err) => {
-            error!(%err, "failed to build dashboard");
-            return Err((
-                StatusCode::BAD_GATEWAY,
-                Json(serde_json::json!({ "error": "Failed to fetch courses from Canvas" })),
-            ));
-        }
-    };
-
-    let json_value = dashboard.to_json_value();
-
-    // Update cache
-    let ttl = state.opts.cache_ttl_secs;
-    if ttl > 0 {
-        let mut cache = state.cache.lock().await;
-        cache.insert(
-            cache_key,
-            CacheEntry {
-                value: json_value.clone(),
-                expires: Instant::now() + Duration::from_secs(ttl),
-            },
-        );
-    }
-
-    let mut response = Json(json_value.clone()).into_response();
+) -> Result<axum::response::Response, ApiError> {
+    check_host(&headers, &state)?;
+    let value = cached_dashboard(&state, &query).await?;
+    let mut response = Json(value).into_response();
     response
         .headers_mut()
         .insert("Cache-Control", HeaderValue::from_static("no-store"));
@@ -319,10 +305,53 @@ async fn api_dashboard(
         "X-Content-Type-Options",
         HeaderValue::from_static("nosniff"),
     );
-    Ok(Json(json_value))
+    Ok(response)
 }
 
-/// Build the router (no socket). Stub until Worker H implements it.
+/// Dashboard JSON for `query`, served from the TTL cache unless `fresh=1` or expired.
+/// Shared with the chat backend, which puts this JSON into the model's context.
+pub(crate) async fn cached_dashboard(
+    state: &AppState,
+    query: &DashboardQuery,
+) -> Result<serde_json::Value, ApiError> {
+    let dashboard_opts = build_dashboard_opts(query, &state.opts.defaults)
+        .map_err(|err| api_error(StatusCode::BAD_REQUEST, err))?;
+    let cache_key = build_cache_key(query, &state.opts.defaults);
+
+    if query.fresh.unwrap_or(0) != 1 {
+        let cache = state.cache.lock().await;
+        if let Some(entry) = cache.get(&cache_key) {
+            if entry.expires > Instant::now() {
+                return Ok(entry.value.clone());
+            }
+        }
+    }
+
+    let dashboard = build_dashboard(&state.client, &dashboard_opts)
+        .await
+        .map_err(|err| {
+            error!(%err, "failed to build dashboard");
+            api_error(
+                StatusCode::BAD_GATEWAY,
+                "Failed to fetch courses from Canvas",
+            )
+        })?;
+    let value = dashboard.to_json_value();
+
+    let ttl = state.opts.cache_ttl_secs;
+    if ttl > 0 {
+        state.cache.lock().await.insert(
+            cache_key,
+            CacheEntry {
+                value: value.clone(),
+                expires: Instant::now() + Duration::from_secs(ttl),
+            },
+        );
+    }
+    Ok(value)
+}
+
+/// Build the router (no socket).
 pub fn app(client: Arc<CanvasClient>, opts: ServeOptions) -> Router {
     let state = AppState {
         client,
@@ -337,6 +366,16 @@ pub fn app(client: Arc<CanvasClient>, opts: ServeOptions) -> Router {
         .route("/assets/sample-dashboard.json", get(serve_sample))
         .route("/api/config", get(api_config))
         .route("/api/dashboard", get(api_dashboard))
+        .route(
+            "/assets/sample-assignment.json",
+            get(serve_sample_assignment),
+        )
+        .route(
+            "/assets/sample-announcement.json",
+            get(serve_sample_announcement),
+        )
+        .merge(detail::router())
+        .merge(chat::router())
         .with_state(state)
 }
 

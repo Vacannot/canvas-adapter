@@ -3,6 +3,7 @@ use canvas_overview::cli::{CliArgs, Command, Section};
 use canvas_overview::client::CanvasClient;
 use canvas_overview::config::load_config;
 use canvas_overview::dashboard::{build_dashboard, DashboardOptions};
+use canvas_overview::web::chat::ChatSettings;
 use canvas_overview::web::{serve, ServeOptions};
 use chrono::Utc;
 use clap::Parser;
@@ -56,6 +57,8 @@ async fn run() -> anyhow::Result<()> {
                 ..opts
             },
             canvas_base_url: config.base_url.trim_end_matches('/').to_string(),
+            // `load_config` already loaded `.env`, so the chat keys are visible here.
+            chat: ChatSettings::from_env(),
         };
         return serve(client, serve_opts).await;
     }

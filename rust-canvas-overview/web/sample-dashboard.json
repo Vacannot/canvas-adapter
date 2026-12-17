@@ -68,7 +68,8 @@
         "posted_at": "2026-12-17T09:00:00Z",
         "author": "Prof. Example",
         "excerpt": "I will hold extra office hours on Thursday afternoon before the exam. Bring your problem sets and questions.",
-        "html_url": "https://example.com/courses/101/discussion_topics/1"
+        "html_url": "https://example.com/courses/101/discussion_topics/1",
+        "id": 1
       },
       {
         "course_id": 102,
@@ -77,7 +78,8 @@
         "posted_at": "2026-12-16T14:30:00Z",
         "author": "Dr. Wicker",
         "excerpt": "We will visit the campus willow farm on Friday morning. Wear boots and bring a packed lunch.",
-        "html_url": "https://example.com/courses/102/discussion_topics/2"
+        "html_url": "https://example.com/courses/102/discussion_topics/2",
+        "id": 2
       },
       {
         "course_id": 103,
@@ -86,7 +88,8 @@
         "posted_at": "2026-12-14T08:15:00Z",
         "author": "Ms. Nimbus",
         "excerpt": "The recap slides from Tuesday's lecture are now available in the course Files section.",
-        "html_url": "https://example.com/courses/103/discussion_topics/3"
+        "html_url": "https://example.com/courses/103/discussion_topics/3",
+        "id": 3
       }
     ],
     "unread_inbox": 2,

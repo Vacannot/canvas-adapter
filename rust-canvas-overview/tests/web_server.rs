@@ -38,6 +38,7 @@ fn test_serve_options(server: &MockServer) -> ServeOptions {
             now: Utc::now(),
         },
         canvas_base_url: server.uri().trim_end_matches('/').to_string(),
+        chat: None,
     }
 }
 
