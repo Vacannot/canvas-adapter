@@ -174,6 +174,16 @@ async fn root() -> impl IntoResponse {
     response
 }
 
+/// Synthetic sample data for `/?sample` (offline UI development); contains no real data.
+async fn serve_sample() -> impl IntoResponse {
+    axum::response::Response::builder()
+        .header("Content-Type", "application/json")
+        .header("Cache-Control", "no-store")
+        .header("X-Content-Type-Options", "nosniff")
+        .body(include_str!("../../web/sample-dashboard.json").to_string())
+        .unwrap()
+}
+
 async fn serve_style() -> impl IntoResponse {
     axum::response::Response::builder()
         .header("Content-Type", "text/css; charset=utf-8")
@@ -324,6 +334,7 @@ pub fn app(client: Arc<CanvasClient>, opts: ServeOptions) -> Router {
         .route("/", get(root))
         .route("/assets/style.css", get(serve_style))
         .route("/assets/app.js", get(serve_app_js))
+        .route("/assets/sample-dashboard.json", get(serve_sample))
         .route("/api/config", get(api_config))
         .route("/api/dashboard", get(api_dashboard))
         .with_state(state)
@@ -334,14 +345,15 @@ pub async fn serve(client: CanvasClient, opts: ServeOptions) -> anyhow::Result<(
     let app = app(Arc::new(client), opts.clone());
     let addr = SocketAddr::from(([127, 0, 0, 1], opts.port));
 
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .map_err(|e| anyhow::anyhow!("failed to bind to {}: {}", addr, e))?;
+    let listener = tokio::net::TcpListener::bind(addr).await.map_err(|e| {
+        anyhow::anyhow!(
+            "could not listen on {addr}: {e} (is port {} already in use? try --port <other>)",
+            opts.port
+        )
+    })?;
 
-    info!(
-        "Canvas overview running at http://{}  (Ctrl+C to stop)",
-        addr
-    );
+    // The user needs this URL; tracing defaults to `warn`, so print it directly.
+    println!("Canvas overview running at http://{addr}  (Ctrl+C to stop)");
 
     if opts.open_browser {
         let url = format!("http://{}", addr);

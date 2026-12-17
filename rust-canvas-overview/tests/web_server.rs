@@ -226,6 +226,24 @@ async fn assets_have_correct_content_types() {
         "text/css; charset=utf-8"
     );
 
+    // Test sample-dashboard.json (synthetic data for `/?sample`)
+    let sample = router_clone
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/assets/sample-dashboard.json")
+                .header("Host", "127.0.0.1:7878")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sample.status(), 200);
+    assert_eq!(
+        sample.headers().get("content-type").unwrap(),
+        "application/json"
+    );
+
     // Test app.js
     let response = router_clone
         .oneshot(
