@@ -103,6 +103,18 @@ function fmtDay(iso) {
   return date ? dayFmt.format(date) : "";
 }
 
+function startOfDay(date) {
+  const copy = new Date(date);
+  copy.setHours(0, 0, 0, 0);
+  return copy.getTime();
+}
+
+function calendarDayDiff(iso) {
+  const date = parseDate(iso);
+  if (!date) return null;
+  return Math.round((startOfDay(date) - startOfDay(new Date())) / 86400000);
+}
+
 function pointsText(points) {
   const value = num(points, null);
   return value === null ? "" : `${value} pts`;
@@ -144,10 +156,14 @@ function renderLate(body, section) {
 
 function renderUpcoming(body, section) {
   renderAssignmentList(body, section, (item) => {
+    if (!item.due_at) return ["badge-due", "No due date"];
     const days = num(item.days_until_due, null);
-    if (days !== null && days >= 0) return ["badge-due", `Due in ${days} ${days === 1 ? "day" : "days"}`];
+    const dayDiff = days !== null && days >= 0 ? days : calendarDayDiff(item.due_at);
+    if (dayDiff !== null && Math.abs(dayDiff) <= 45) {
+      return ["badge-due", `Due ${relFmt.format(dayDiff, "day")}`];
+    }
     const rel = relTime(item.due_at);
-    return rel ? ["badge-due", `Due ${rel}`] : [null, null];
+    return rel ? ["badge-due", `Due ${rel}`] : ["badge-due", "No due date"];
   }, "Nothing due in the next few days.");
 }
 
@@ -399,7 +415,7 @@ async function load({ fresh = false } = {}) {
   try {
     await ensureConfig();
     const url = state.sample
-      ? "sample-dashboard.json"
+      ? "/assets/sample-dashboard.json"
       : `/api/dashboard?days=${state.days}&days_back=${state.daysBack}${fresh ? "&fresh=1" : ""}`;
     const data = await fetchJson(url);
     if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("invalid dashboard payload");
@@ -435,7 +451,6 @@ function init() {
     if (Date.now() - state.lastFetch >= (secs - 1) * 1000) load();
   });
   setInterval(updateStatus, 30000);
-  if (state.sample) document.getElementById("controls").hidden = true;
   load();
 }
 
