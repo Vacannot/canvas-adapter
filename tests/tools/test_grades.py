@@ -370,3 +370,154 @@ async def test_get_recent_feedback_filters_by_course_id():
 
     assert "Biology 101" in result
     assert "History 201" not in result
+
+
+@respx.mock
+async def test_get_grades_deduplicates_by_course_id():
+    """Two enrollments for same course should produce only one line."""
+    respx.get(f"{BASE_URL}/api/v1/users/self/enrollments").mock(
+        return_value=httpx.Response(
+            200,
+            json=[
+                _enrollment(1, current_score=100.0),
+                _enrollment(1, current_score=95.0),  # duplicate course_id
+            ],
+        )
+    )
+    respx.get(f"{BASE_URL}/api/v1/courses").mock(
+        return_value=httpx.Response(
+            200,
+            json=[{"id": 1, "name": "Electrical Engineering", "concluded": False, "end_at": None}],
+        )
+    )
+
+    result = await get_grades()
+
+    lines = result.splitlines()
+    assert lines[0] == "GRADES"
+    assert lines[1] == ""
+    # Should only have one line for the course
+    assert len(lines) == 3
+    assert "Electrical Engineering: 100.0%" in lines[2]
+
+
+@respx.mock
+async def test_get_grades_uses_course_code_label():
+    """When course_code is present, use it as the label."""
+    respx.get(f"{BASE_URL}/api/v1/users/self/enrollments").mock(
+        return_value=httpx.Response(
+            200,
+            json=[_enrollment(1, current_score=85.0)],
+        )
+    )
+    respx.get(f"{BASE_URL}/api/v1/courses").mock(
+        return_value=httpx.Response(
+            200,
+            json=[
+                {
+                    "id": 1,
+                    "name": "Very Long Course Name That Exceeds One Hundred Characters And Should Not Be Used As Label",
+                    "course_code": "CS101",
+                    "concluded": False,
+                    "end_at": None,
+                }
+            ],
+        )
+    )
+
+    result = await get_grades()
+
+    assert "CS101: 85.0%" in result
+    assert "Very Long Course Name" not in result
+
+
+@respx.mock
+async def test_get_recent_feedback_uses_course_code_label():
+    """get_recent_feedback should also use course_code when present."""
+    respx.get(f"{BASE_URL}/api/v1/courses").mock(
+        return_value=httpx.Response(
+            200,
+            json=[
+                {
+                    "id": 1,
+                    "name": "Very Long Course Name That Exceeds One Hundred Characters",
+                    "course_code": "EE201",
+                    "concluded": False,
+                    "end_at": _iso(timedelta(days=30)),
+                }
+            ],
+        )
+    )
+    respx.get(f"{BASE_URL}/api/v1/courses/1/students/submissions").mock(
+        return_value=httpx.Response(
+            200,
+            json=[
+                _submission(
+                    101,
+                    1,
+                    graded_at=_iso(timedelta(days=-1)),
+                    score=90.0,
+                    grade="A",
+                    assignment=_assignment(101, "Lab", points_possible=100.0),
+                )
+            ],
+        )
+    )
+
+    result = await get_recent_feedback(days=7)
+
+    assert "EE201 | Lab" in result
+    assert "Very Long Course Name" not in result
+
+
+@respx.mock
+async def test_get_recent_feedback_omits_redundant_grade():
+    """When grade equals formatted score (e.g., '1 / 1 (1)'), omit the grade suffix."""
+    respx.get(f"{BASE_URL}/api/v1/courses").mock(
+        return_value=httpx.Response(
+            200,
+            json=[{"id": 1, "name": "Test Course", "concluded": False, "end_at": None}],
+        )
+    )
+    respx.get(f"{BASE_URL}/api/v1/courses/1/students/submissions").mock(
+        return_value=httpx.Response(
+            200,
+            json=[
+                _submission(
+                    101,
+                    1,
+                    graded_at=_iso(timedelta(days=-1)),
+                    score=1.0,
+                    grade="1",  # same as formatted score "1 / 1"
+                    assignment=_assignment(101, "Quiz", points_possible=1.0),
+                ),
+                _submission(
+                    102,
+                    1,
+                    graded_at=_iso(timedelta(days=-2)),
+                    score=95.0,
+                    grade="A",  # letter grade should be shown
+                    assignment=_assignment(102, "Essay", points_possible=100.0),
+                ),
+                _submission(
+                    103,
+                    1,
+                    graded_at=_iso(timedelta(days=-3)),
+                    score=1.0,
+                    grade="complete",  # pass/fail should be shown
+                    assignment=_assignment(103, "HW", points_possible=1.0),
+                ),
+            ],
+        )
+    )
+
+    result = await get_recent_feedback(days=7)
+
+    lines = result.splitlines()
+    # First submission: grade "1" equals score "1 / 1" -> omit
+    assert "1 / 1 (graded" in lines[2]
+    assert "(1)" not in lines[2]  # no redundant grade
+    # Second submission: letter grade "A" differs -> keep
+    assert "95 / 100 (A)" in lines[3]
+    # Third submission: "complete" differs from "1 / 1" -> keep
+    assert "1 / 1 (complete)" in lines[4]

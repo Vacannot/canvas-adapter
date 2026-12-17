@@ -50,6 +50,10 @@ def _is_course_relevant(course: Course, now: datetime) -> bool:
     return not (course.end_at and course.end_at < now)
 
 
+def _course_label(course: Course) -> str:
+    return course.course_code or course.name
+
+
 async def _get_relevant_courses(client: CanvasClient, now: datetime) -> list[Course]:
     raw_courses = await client.list_courses(enrollment_state="active", include=["concluded"])
     courses = [Course.model_validate(c) for c in raw_courses]
@@ -74,10 +78,13 @@ async def get_grades(course_id: int | None = None) -> str:
 
         lines: list[str] = ["GRADES", ""]
         found = False
+        seen_courses: set[int] = set()
         for enrollment_raw in enrollments_raw:
             enrollment = Enrollment.model_validate(enrollment_raw)
             cid = enrollment.course_id
             if cid not in course_map:
+                continue
+            if cid in seen_courses:
                 continue
             if enrollment.grades is None:
                 continue
@@ -88,13 +95,15 @@ async def get_grades(course_id: int | None = None) -> str:
             if score is None and grade is None:
                 continue
             course = course_map[cid]
+            label = _course_label(course)
             if score is None:
-                line = f"- {course.name}: ungraded"
+                line = f"- {label}: ungraded"
             else:
-                line = f"- {course.name}: {score:.1f}%"
+                line = f"- {label}: {score:.1f}%"
             if grade:
                 line += f" (Grade: {grade})"
             lines.append(line)
+            seen_courses.add(cid)
             found = True
 
         if not found:
@@ -146,16 +155,20 @@ async def get_recent_feedback(
             assignment_name = (
                 sub.assignment.name if sub.assignment else f"Assignment {sub.assignment_id}"
             )
-            score_str = _format_score(
-                sub.score, sub.assignment.points_possible if sub.assignment else None
-            )
+            points = sub.assignment.points_possible if sub.assignment else None
+            score_str = _format_score(sub.score, points)
             graded_str = _format_datetime(sub.graded_at)
-            grade_str = f" ({sub.grade})" if sub.grade else ""
+            # Omit grade suffix when it equals just the score value (e.g., grade "1" for score "1 / 1")
+            grade_str = ""
+            if sub.grade:
+                score_only = f"{sub.score:g}" if sub.score is not None else ""
+                if sub.grade != score_only:
+                    grade_str = f" ({sub.grade})"
             comment_str = ""
             if sub.submission_comments:
                 latest = sub.submission_comments[-1]
                 comment_str = f" — {_truncate(latest.comment, MAX_COMMENT_LENGTH)}"
             lines.append(
-                f"- {course.name} | {assignment_name}: {score_str}{grade_str} (graded {graded_str}){comment_str}"
+                f"- {_course_label(course)} | {assignment_name}: {score_str}{grade_str} (graded {graded_str}){comment_str}"
             )
         return "\n".join(lines)
