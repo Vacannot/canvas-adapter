@@ -8,7 +8,7 @@
 //! - API keys never leave the server: not in responses, logs, `Debug` output or errors.
 
 use axum::{
-    extract::{Json as ExtractJson, State},
+    extract::{DefaultBodyLimit, Json as ExtractJson, State},
     http::{HeaderMap, StatusCode},
     response::{sse::Event, IntoResponse, Response, Sse},
     routing::{get, post},
@@ -190,6 +190,61 @@ pub(crate) fn router() -> Router<AppState> {
     Router::new()
         .route("/api/chat/config", get(chat_config))
         .route("/api/chat", post(chat_handler))
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+}
+
+/// Largest accepted `POST /api/chat` body (PLAN.md Phase 4).
+const MAX_BODY_BYTES: usize = 64 * 1024;
+
+/// An SSE `error` event with the frozen `{"message": ...}` payload.
+fn error_event(message: &str) -> Event {
+    Event::default()
+        .event("error")
+        .data(serde_json::json!({ "message": message }).to_string())
+}
+
+/// Replace every `*_html` string field (recursively) with plain text so the model gets the
+/// content without markup tokens.
+fn html_fields_to_text(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (key, field) in map.iter_mut() {
+                if key.ends_with("_html") {
+                    if let Value::String(html) = field {
+                        *html = html_to_text(html);
+                    }
+                } else {
+                    html_fields_to_text(field);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(html_fields_to_text),
+        _ => {}
+    }
+}
+
+fn html_to_text(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => {
+                in_tag = true;
+                out.push(' ');
+            }
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    let decoded = out
+        .replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&");
+    decoded.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// GET /api/chat/config
@@ -274,7 +329,7 @@ async fn chat_handler(
     }
 
     for (i, msg) in req.messages.iter().enumerate() {
-        if msg.content.len() > 8000 {
+        if msg.content.chars().count() > 8000 {
             return Err((
                 StatusCode::BAD_REQUEST,
                 axum::Json(
@@ -320,6 +375,7 @@ async fn chat_handler(
     let messages = req.messages;
 
     tokio::spawn(async move {
+        let error_tx = tx.clone();
         let result = match provider {
             ChatProvider::Anthropic => {
                 stream_anthropic(tx, &base_url, &api_key, &model, &messages, &context_json).await
@@ -330,8 +386,9 @@ async fn chat_handler(
         };
         if let Err(e) = result {
             error!("Chat streaming error: {}", e);
-            // We can't send the error through the channel because of type mismatch
-            // The error is logged, and the stream will just end
+            let _ = error_tx
+                .send(Ok(error_event("Lost the connection to the chat provider.")))
+                .await;
         }
     });
 
@@ -355,7 +412,7 @@ async fn build_context(state: &AppState, req: &ChatRequest) -> Value {
         late_since: None,
         all_courses: None,
         sections: None,
-        fresh: Some(1), // Always fresh for chat
+        fresh: None, // reuse the dashboard cache; the page already shows this data
     };
 
     match cached_dashboard(state, &query).await {
@@ -379,7 +436,8 @@ async fn build_context(state: &AppState, req: &ChatRequest) -> Value {
         ChatContext::Dashboard => {}
         ChatContext::Assignment { course_id, id } => {
             match super::detail::assignment_detail(&state.client, *course_id, *id).await {
-                Ok(detail) => {
+                Ok(mut detail) => {
+                    html_fields_to_text(&mut detail);
                     context.insert("current_item".to_string(), detail);
                 }
                 Err(e) => {
@@ -392,7 +450,8 @@ async fn build_context(state: &AppState, req: &ChatRequest) -> Value {
         }
         ChatContext::Announcement { course_id, id } => {
             match super::detail::announcement_detail(&state.client, *course_id, *id).await {
-                Ok(detail) => {
+                Ok(mut detail) => {
+                    html_fields_to_text(&mut detail);
                     context.insert("current_item".to_string(), detail);
                 }
                 Err(e) => {
@@ -485,12 +544,8 @@ async fn stream_anthropic(
 
     if !response.status().is_success() {
         let status = response.status().as_u16();
-        let _ = tx
-            .send(Ok(Event::default().event("error").data(format!(
-                "The chat provider returned an error (HTTP {}).",
-                status
-            ))))
-            .await;
+        let message = format!("The chat provider returned an error (HTTP {status}).");
+        let _ = tx.send(Ok(error_event(&message))).await;
         return Ok(());
     }
 
@@ -525,9 +580,7 @@ async fn stream_anthropic(
                         if let Some(stop_reason) = event["delta"]["stop_reason"].as_str() {
                             if stop_reason == "refusal" {
                                 let _ = tx
-                                    .send(Ok(Event::default().event("error").data(
-                                        r#"{"message": "The model declined to answer this."}"#,
-                                    )))
+                                    .send(Ok(error_event("The model declined to answer this.")))
                                     .await;
                             } else {
                                 let _ = tx
@@ -538,17 +591,11 @@ async fn stream_anthropic(
                             }
                         }
                     } else if event["type"] == "error" {
-                        let _ = tx.send(Ok(Event::default()
-                            .event("error")
-                            .data(serde_json::json!({"message": "The chat provider returned an error."}).to_string()))).await;
+                        let _ = tx
+                            .send(Ok(error_event("The chat provider returned an error.")))
+                            .await;
                     }
                 }
-            } else if line.starts_with("event: error") {
-                let _ = tx
-                    .send(Ok(Event::default().event("error").data(
-                        r#"{"message": "The chat provider returned an error."}"#,
-                    )))
-                    .await;
             }
         }
     }
@@ -603,19 +650,16 @@ async fn stream_openrouter(
 
     if !response.status().is_success() {
         let status = response.status().as_u16();
-        let _ = tx
-            .send(Ok(Event::default().event("error").data(format!(
-                "The chat provider returned an error (HTTP {}).",
-                status
-            ))))
-            .await;
+        let message = format!("The chat provider returned an error (HTTP {status}).");
+        let _ = tx.send(Ok(error_event(&message))).await;
         return Ok(());
     }
 
     let mut stream = response.bytes_stream();
     let mut buffer = Vec::new();
+    let mut done_sent = false;
 
-    while let Some(chunk) = stream.next().await {
+    'read: while let Some(chunk) = stream.next().await {
         let chunk = chunk?;
         buffer.extend_from_slice(&chunk);
 
@@ -631,12 +675,14 @@ async fn stream_openrouter(
 
             if let Some(data) = line.strip_prefix("data: ") {
                 if data == "[DONE]" {
-                    let _ = tx
-                        .send(Ok(Event::default()
-                            .event("done")
-                            .data(r#"{"stop_reason": "end_turn"}"#)))
-                        .await;
-                    break;
+                    if !done_sent {
+                        let _ = tx
+                            .send(Ok(Event::default()
+                                .event("done")
+                                .data(r#"{"stop_reason": "end_turn"}"#)))
+                            .await;
+                    }
+                    break 'read;
                 }
 
                 if let Ok(event) = serde_json::from_str::<Value>(data) {
@@ -650,6 +696,7 @@ async fn stream_openrouter(
                                     .await;
                             }
                             if let Some(finish_reason) = choice["finish_reason"].as_str() {
+                                done_sent = true;
                                 let _ = tx
                                     .send(Ok(Event::default().event("done").data(
                                         serde_json::json!({"stop_reason": finish_reason})
