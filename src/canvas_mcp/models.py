@@ -32,6 +32,7 @@ class Course(BaseModel):
     html_url: str | None = None
     start_at: datetime | None = None
     end_at: datetime | None = None
+    concluded: bool | None = None
 
     @property
     def is_active(self) -> bool:
@@ -146,3 +147,57 @@ class ActivitySummaryItem(BaseModel):
     type: str
     count: int
     unread_count: int | str | None = None
+
+
+# --- Phase 2: Grades & Feedback models (Worker E) ---
+
+
+class Grades(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    current_score: float | None = None
+    current_grade: str | None = None
+    final_score: float | None = None
+    final_grade: str | None = None
+
+
+class Enrollment(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: int | None = None
+    course_id: int
+    type: str
+    enrollment_state: str
+    grades: Grades | None = None
+
+
+class SubmissionComment(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    author_name: str | None = None
+    comment: str | None = None
+    created_at: datetime | None = None
+
+    @field_validator("comment", mode="before")
+    @classmethod
+    def clean_comment(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        return html_to_markdown(str(value))
+
+
+class Submission(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    assignment_id: int
+    course_id: int | None = None
+    score: float | None = None
+    grade: str | None = None
+    graded_at: datetime | None = None
+    submitted_at: datetime | None = None
+    late: bool | None = None
+    missing: bool | None = None
+    excused: bool | None = None
+    workflow_state: str | None = None
+    assignment: Assignment | None = None
+    submission_comments: list[SubmissionComment] = Field(default_factory=list)
