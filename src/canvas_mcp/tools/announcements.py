@@ -1,4 +1,5 @@
 import logging
+import re
 from datetime import UTC, datetime, timedelta
 
 from canvas_mcp.client import CanvasClient
@@ -29,6 +30,16 @@ def _format_date_short(value: datetime | None) -> str:
     return value.astimezone(UTC).strftime("%Y-%m-%d")
 
 
+_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_HEADING_RE = re.compile(r"^\s*#+\s*", re.MULTILINE)
+
+
+def _one_line(markdown: str) -> str:
+    """Flatten Markdown to a single line: drop images and heading marks, collapse whitespace."""
+    text = _HEADING_RE.sub("", _IMAGE_RE.sub("", markdown))
+    return " ".join(text.split())
+
+
 def _truncate(text: str, limit: int = _MAX_MESSAGE_CHARS) -> str:
     text = text.strip()
     if len(text) <= limit:
@@ -51,7 +62,7 @@ def _format_announcement(
         date_str = _format_date_short(announcement.posted_at)
         course_label = _course_label(course) if course else (announcement.context_code or "Unknown")
         title = announcement.title or "Untitled"
-        message = _truncate(announcement.message or "", _COMPACT_MESSAGE_CHARS)
+        message = _truncate(_one_line(announcement.message or ""), _COMPACT_MESSAGE_CHARS)
         return f"- {date_str} | {course_label} | {title}: {message}"
     else:
         # Full format

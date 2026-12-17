@@ -181,7 +181,10 @@ async def test_recent_announcements_compact_format(mock_settings):
                 {
                     "id": 1,
                     "title": "Welcome to class!",
-                    "message": "<p>This is a long message that should be truncated in compact mode to 160 chars.</p>",
+                    "message": (
+                        "<h3>Hej,</h3><p>This is a long message</p>"
+                        '<p><img src="https://x/y.png" alt="pic"> that should be flattened.</p>'
+                    ),
                     "posted_at": "2026-12-15T10:00:00Z",
                     "context_code": "course_1",
                 }
@@ -197,7 +200,9 @@ async def test_recent_announcements_compact_format(mock_settings):
     assert "2026-12-15" in lines[0]
     assert "BIO101" in lines[0]
     assert "Welcome to class!" in lines[0]
-    assert "This is a long message" in lines[0]
+    assert "Hej, This is a long message that should be flattened." in lines[0]
+    assert "#" not in lines[0]
+    assert "![" not in lines[0]
     # Should not have the full multi-line format
     assert "By:" not in result
     assert "Link:" not in result
