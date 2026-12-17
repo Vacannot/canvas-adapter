@@ -205,6 +205,43 @@ async fn failing_course_is_skipped_but_section_ok() {
     assert_eq!(section.recent_feedback[0].course, "CS 101");
 }
 
+#[tokio::test]
+async fn duplicate_enrollments_deduped_and_gradeless_courses_last() {
+    let server = MockServer::start().await;
+    mount_enrollments(
+        &server,
+        json!([
+            {"course_id": 3},
+            {"course_id": 1, "grades": null},
+            {"course_id": 2, "grades": {"current_score": 70.0, "current_grade": "C"}},
+            {"course_id": 1, "grades": {"current_score": 90.0, "current_grade": "A"}},
+            {"course_id": 3, "grades": null},
+        ]),
+    )
+    .await;
+    mount_submissions(&server, 1, 200, json!([])).await;
+    mount_submissions(&server, 2, 200, json!([])).await;
+    mount_submissions(&server, 3, 200, json!([])).await;
+
+    let client = CanvasClient::new(&test_config(&server)).expect("client should build");
+    let ctx = make_ctx(vec![
+        course(1, "Algorithms", "CS 101"),
+        course(2, "Databases", "CS 102"),
+        course(3, "Networks", "CS 103"),
+    ]);
+    let section = fetch(&client, &ctx).await.expect("fetch should succeed");
+
+    // One entry per course: the data-carrying duplicate wins for course 1.
+    assert_eq!(section.grades.len(), 3);
+    assert_eq!(section.grades[0].course, "CS 101");
+    assert_eq!(section.grades[0].current_score, Some(90.0));
+    assert_eq!(section.grades[1].course, "CS 102");
+    // CS 103 has neither a score nor a grade, so it sorts last.
+    assert_eq!(section.grades[2].course, "CS 103");
+    assert_eq!(section.grades[2].current_score, None);
+    assert_eq!(section.grades[2].current_grade, None);
+}
+
 #[test]
 fn render_shows_empty_states() {
     let out = render(&GradesSection::default());

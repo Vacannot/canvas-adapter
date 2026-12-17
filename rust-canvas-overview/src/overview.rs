@@ -88,6 +88,17 @@ pub async fn build_overview(
     } else {
         relevant_courses(client, opts.now).await?
     };
+    build_overview_for_courses(client, &courses, opts).await
+}
+
+/// Build the upcoming / late overview from courses the caller already fetched,
+/// so the dashboard can fetch courses once and share them with every section.
+pub async fn build_overview_for_courses(
+    client: &CanvasClient,
+    courses: &[Course],
+    opts: &OverviewOptions,
+) -> Result<Overview, CanvasError> {
+    let courses: Vec<Course> = courses.to_vec();
     let window_end = opts.now + Duration::days(i64::from(opts.days));
 
     type CourseBuckets = (Course, Option<Vec<Assignment>>, Option<Vec<Assignment>>);

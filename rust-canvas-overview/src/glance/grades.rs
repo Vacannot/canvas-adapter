@@ -117,22 +117,40 @@ async fn fetch_grades(
         .await?;
 
     let known: HashSet<i64> = ctx.courses.iter().map(|course| course.id).collect();
-    let mut grades: Vec<CourseGrade> = enrollments
-        .into_iter()
-        .filter(|enrollment| known.contains(&enrollment.course_id))
-        .map(|enrollment| {
-            let raw = enrollment.grades.unwrap_or_default();
-            CourseGrade {
-                course_id: enrollment.course_id,
-                course: ctx.course_label(enrollment.course_id),
-                current_score: raw.current_score,
-                current_grade: raw.current_grade,
-                final_score: raw.final_score,
+    let mut grades: Vec<CourseGrade> = Vec::new();
+    for enrollment in enrollments {
+        if !known.contains(&enrollment.course_id) {
+            continue;
+        }
+        let raw = enrollment.grades.unwrap_or_default();
+        let candidate = CourseGrade {
+            course_id: enrollment.course_id,
+            course: ctx.course_label(enrollment.course_id),
+            current_score: raw.current_score,
+            current_grade: raw.current_grade,
+            final_score: raw.final_score,
+        };
+        // A student can have several enrollments in one course; keep the
+        // entry that actually carries a score or grade.
+        match grades
+            .iter_mut()
+            .find(|grade| grade.course_id == candidate.course_id)
+        {
+            None => grades.push(candidate),
+            Some(existing) => {
+                if !has_grade_data(existing) && has_grade_data(&candidate) {
+                    *existing = candidate;
+                }
             }
-        })
-        .collect();
-    grades.sort_by_key(|grade| grade.course.to_lowercase());
+        }
+    }
+    // Courses with neither a score nor a grade sort after the ones that have them.
+    grades.sort_by_key(|grade| (!has_grade_data(grade), grade.course.to_lowercase()));
     Ok(grades)
+}
+
+fn has_grade_data(grade: &CourseGrade) -> bool {
+    grade.current_score.is_some() || grade.current_grade.is_some()
 }
 
 async fn fetch_recent_feedback(client: &CanvasClient, ctx: &GlanceContext) -> Vec<RecentFeedback> {
