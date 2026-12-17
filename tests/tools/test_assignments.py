@@ -42,8 +42,20 @@ def _assignment(assignment_id: int, name: str, due_at: str | None = None, **extr
 @respx.mock
 async def test_upcoming_assignments_filters_and_sorts_across_courses():
     _mock_courses(
-        {"id": 1, "name": "Biology 101"},
-        {"id": 2, "name": "History 201"},
+        {
+            "id": 1,
+            "name": "Biology 101",
+            "course_code": "BIO101",
+            "concluded": False,
+            "end_at": None,
+        },
+        {
+            "id": 2,
+            "name": "History 201",
+            "course_code": "HIS201",
+            "concluded": False,
+            "end_at": None,
+        },
     )
     bio_route = respx.get(f"{BASE_URL}/api/v1/courses/1/assignments").mock(
         return_value=httpx.Response(
@@ -72,9 +84,9 @@ async def test_upcoming_assignments_filters_and_sorts_across_courses():
     lines = result.splitlines()
     assert lines[0] == "Upcoming assignments (next 7 days):"
     assert len(lines) == 4
-    assert "History 201 | Reading Response (ID: 21)" in lines[2]
+    assert "HIS201 | Reading Response (ID: 21)" in lines[2]
     assert "10.5 pts" in lines[2]
-    assert "Biology 101 | Lab Report (ID: 12)" in lines[3]
+    assert "BIO101 | Lab Report (ID: 12)" in lines[3]
     assert "50 pts" in lines[3]
     assert "Far Future Essay" not in result
     assert "Overdue Quiz" not in result
@@ -111,6 +123,42 @@ async def test_upcoming_assignments_no_active_courses():
     result = await get_upcoming_assignments(days=3)
 
     assert result == "No upcoming assignments in the next 3 days."
+
+
+@respx.mock
+async def test_upcoming_assignments_filters_concluded_courses():
+    """Test that concluded courses are filtered out."""
+    _mock_courses(
+        {
+            "id": 1,
+            "name": "Active Course",
+            "course_code": "ACT101",
+            "concluded": False,
+            "end_at": None,
+        },
+        {
+            "id": 2,
+            "name": "Concluded Course",
+            "course_code": "CON101",
+            "concluded": True,
+            "end_at": "2020-01-01T00:00:00Z",
+        },
+    )
+    route = respx.get(f"{BASE_URL}/api/v1/courses/1/assignments").mock(
+        return_value=httpx.Response(
+            200,
+            json=[
+                _assignment(11, "Upcoming Lab", _iso(timedelta(days=2)), points_possible=50.0),
+            ],
+        )
+    )
+
+    result = await get_upcoming_assignments(days=7)
+
+    # Should only query assignments for the active course
+    assert route.call_count == 1
+    assert "ACT101 | Upcoming Lab" in result
+    assert "Concluded Course" not in result
 
 
 @respx.mock
@@ -177,7 +225,15 @@ async def test_assignment_details_handles_missing_optional_fields():
 
 @respx.mock
 async def test_missing_submissions_lists_only_past_due_unsubmitted():
-    _mock_courses({"id": 1, "name": "Biology 101"})
+    _mock_courses(
+        {
+            "id": 1,
+            "name": "Biology 101",
+            "course_code": "BIO101",
+            "concluded": False,
+            "end_at": None,
+        }
+    )
     route = respx.get(f"{BASE_URL}/api/v1/courses/1/assignments").mock(
         return_value=httpx.Response(
             200,
@@ -193,10 +249,10 @@ async def test_missing_submissions_lists_only_past_due_unsubmitted():
     result = await get_missing_submissions()
 
     lines = result.splitlines()
-    assert lines[0] == "Missing submissions (past due, not submitted):"
+    assert lines[0] == "Missing submissions (past due, not submitted, last 60 days):"
     assert len(lines) == 4
-    assert "Old Essay (ID: 13)" in lines[2]
-    assert "Lab Report (ID: 11)" in lines[3]
+    assert "BIO101 | Old Essay (ID: 13)" in lines[2]
+    assert "BIO101 | Lab Report (ID: 11)" in lines[3]
     assert "Future Quiz" not in result
     assert "No Due Date" not in result
     request = route.calls[0].request
@@ -206,11 +262,89 @@ async def test_missing_submissions_lists_only_past_due_unsubmitted():
 
 @respx.mock
 async def test_missing_submissions_empty():
-    _mock_courses({"id": 1, "name": "Biology 101"})
+    _mock_courses(
+        {
+            "id": 1,
+            "name": "Biology 101",
+            "course_code": "BIO101",
+            "concluded": False,
+            "end_at": None,
+        }
+    )
     respx.get(f"{BASE_URL}/api/v1/courses/1/assignments").mock(
         return_value=httpx.Response(200, json=[])
     )
 
     result = await get_missing_submissions()
 
-    assert result == "No missing submissions found."
+    assert result == "No missing submissions found in the last 60 days."
+
+
+@respx.mock
+async def test_missing_submissions_filters_concluded_courses():
+    """Test that concluded courses are filtered out."""
+    _mock_courses(
+        {
+            "id": 1,
+            "name": "Active Course",
+            "course_code": "ACT101",
+            "concluded": False,
+            "end_at": None,
+        },
+        {
+            "id": 2,
+            "name": "Concluded Course",
+            "course_code": "CON101",
+            "concluded": True,
+            "end_at": "2020-01-01T00:00:00Z",
+        },
+    )
+    route = respx.get(f"{BASE_URL}/api/v1/courses/1/assignments").mock(
+        return_value=httpx.Response(
+            200,
+            json=[
+                _assignment(11, "Overdue Lab", _iso(timedelta(days=-5)), points_possible=50.0),
+            ],
+        )
+    )
+
+    result = await get_missing_submissions()
+
+    # Should only query assignments for the active course
+    assert route.call_count == 1
+    assert "ACT101 | Overdue Lab" in result
+    assert "Concluded Course" not in result
+
+
+@respx.mock
+async def test_missing_submissions_since_days_cutoff():
+    """Test that since_days parameter filters out old assignments."""
+    _mock_courses(
+        {
+            "id": 1,
+            "name": "Biology 101",
+            "course_code": "BIO101",
+            "concluded": False,
+            "end_at": None,
+        }
+    )
+    respx.get(f"{BASE_URL}/api/v1/courses/1/assignments").mock(
+        return_value=httpx.Response(
+            200,
+            json=[
+                _assignment(11, "Recent Overdue", _iso(timedelta(days=-10)), points_possible=50.0),
+                _assignment(12, "Old Overdue", _iso(timedelta(days=-70)), points_possible=50.0),
+            ],
+        )
+    )
+
+    # Default 60 days should include the recent one but not the old one
+    result = await get_missing_submissions()
+
+    assert "Recent Overdue" in result
+    assert "Old Overdue" not in result
+
+    # With since_days=5, even the recent one (10 days ago) should be excluded
+    result = await get_missing_submissions(since_days=5)
+    assert "Recent Overdue" not in result
+    assert "No missing submissions found in the last 5 days" in result

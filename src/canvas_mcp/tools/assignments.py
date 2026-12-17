@@ -4,10 +4,12 @@ from datetime import UTC, datetime, timedelta
 from canvas_mcp.client import CanvasClient
 from canvas_mcp.config import get_settings
 from canvas_mcp.models import Assignment, Course
+from canvas_mcp.tools._courses import _course_label, get_relevant_courses
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_UPCOMING_DAYS = 7
+DEFAULT_MISSING_SINCE_DAYS = 60
 
 
 def _ensure_utc(value: datetime | None) -> datetime | None:
@@ -35,13 +37,17 @@ def _due_sort_key(entry: tuple[Course, Assignment]) -> datetime:
     return _ensure_utc(entry[1].due_at) or datetime.max.replace(tzinfo=UTC)
 
 
-async def _collect_assignments(bucket: str) -> list[tuple[Course, Assignment]]:
+async def _collect_assignments(
+    bucket: str, now: datetime | None = None
+) -> list[tuple[Course, Assignment]]:
+    """Collect assignments from relevant courses only."""
+    if now is None:
+        now = datetime.now(UTC)
     settings = get_settings()
     entries: list[tuple[Course, Assignment]] = []
     async with CanvasClient(settings=settings) as client:
-        raw_courses = await client.list_courses(enrollment_state="active")
-        for raw_course in raw_courses:
-            course = Course.model_validate(raw_course)
+        courses = await get_relevant_courses(client, now)
+        for course in courses:
             raw_assignments = await client.list_assignments(
                 course.id, bucket=bucket, order_by="due_at"
             )
@@ -52,19 +58,19 @@ async def _collect_assignments(bucket: str) -> list[tuple[Course, Assignment]]:
 
 def _format_entry(course: Course, assignment: Assignment) -> str:
     return (
-        f"- {course.name} | {assignment.name} (ID: {assignment.id}) "
+        f"- {_course_label(course)} | {assignment.name} (ID: {assignment.id}) "
         f"- {_format_datetime(assignment.due_at)} - {_format_points(assignment.points_possible)}"
     )
 
 
 async def get_upcoming_assignments(days: int = DEFAULT_UPCOMING_DAYS) -> str:
-    """List assignments due within the next N days across active courses."""
+    """List assignments due within the next N days across relevant active courses."""
     now = datetime.now(UTC)
     horizon = now + timedelta(days=days)
 
     entries = [
         (course, assignment)
-        for course, assignment in await _collect_assignments("upcoming")
+        for course, assignment in await _collect_assignments("upcoming", now)
         if (due := _ensure_utc(assignment.due_at)) is not None and now <= due <= horizon
     ]
     if not entries:
@@ -105,18 +111,23 @@ async def get_assignment_details(course_id: int, assignment_id: int) -> str:
     return "\n".join(lines)
 
 
-async def get_missing_submissions() -> str:
-    """List past-due assignments that have not been submitted."""
+async def get_missing_submissions(since_days: int = DEFAULT_MISSING_SINCE_DAYS) -> str:
+    """List past-due assignments that have not been submitted.
+
+    Args:
+        since_days: Only include assignments due within the last N days (default 60).
+    """
     now = datetime.now(UTC)
+    cutoff = now - timedelta(days=since_days)
     entries = [
         (course, assignment)
-        for course, assignment in await _collect_assignments("unsubmitted")
-        if (due := _ensure_utc(assignment.due_at)) is not None and due < now
+        for course, assignment in await _collect_assignments("unsubmitted", now)
+        if (due := _ensure_utc(assignment.due_at)) is not None and cutoff <= due < now
     ]
     if not entries:
-        return "No missing submissions found."
+        return f"No missing submissions found in the last {since_days} days."
 
     entries.sort(key=_due_sort_key)
-    lines = ["Missing submissions (past due, not submitted):", ""]
+    lines = [f"Missing submissions (past due, not submitted, last {since_days} days):", ""]
     lines.extend(_format_entry(course, assignment) for course, assignment in entries)
     return "\n".join(lines)

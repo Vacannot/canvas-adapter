@@ -1,10 +1,10 @@
 import logging
 from datetime import UTC, datetime, timedelta
-from typing import Any
 
 from canvas_mcp.client import CanvasAPIError, CanvasClient
 from canvas_mcp.config import get_settings
 from canvas_mcp.models import ActivitySummaryItem, CalendarEvent, PlannerItem
+from canvas_mcp.tools._courses import _course_label, get_relevant_courses
 
 logger = logging.getLogger(__name__)
 
@@ -52,24 +52,9 @@ def _extract_course_id_from_context_code(context_code: str | None) -> int | None
         return None
 
 
-def _is_relevant_course(course: dict[str, Any], now: datetime) -> bool:
-    concluded = course.get("concluded", False)
-    end_at_str = course.get("end_at")
-    end_at = None
-    if end_at_str:
-        try:
-            end_at = datetime.fromisoformat(end_at_str)
-        except ValueError:
-            pass
-    if concluded:
-        return False
-    return not (end_at and end_at < now)
-
-
 async def _get_relevant_context_codes(client: CanvasClient, now: datetime) -> list[str]:
-    courses = await client.list_courses(enrollment_state="active", **{"include[]": ["concluded"]})
-    relevant_courses = [c for c in courses if _is_relevant_course(c, now)]
-    return [f"course_{c['id']}" for c in relevant_courses if isinstance(c.get("id"), int)]
+    courses = await get_relevant_courses(client, now)
+    return [f"course_{c.id}" for c in courses]
 
 
 def _format_calendar_event(event: CalendarEvent, course_name: str) -> str:
@@ -171,11 +156,9 @@ async def get_schedule(
     course_names: dict[int, str] = {}
     if course_id is None:
         async with CanvasClient(settings=settings) as client:
-            courses = await client.list_courses(enrollment_state="active")
+            courses = await get_relevant_courses(client, now)
             for c in courses:
-                cid = c.get("id")
-                if isinstance(cid, int):
-                    course_names[cid] = c.get("name", f"Course {cid}")
+                course_names[c.id] = _course_label(c)
 
     lines = [f"Schedule (next {days} days):"]
     for day_key in sorted(day_groups.keys()):
@@ -207,6 +190,12 @@ async def get_todo(
         if not context_codes:
             return "No relevant courses found."
 
+        # Build course name lookup
+        course_names: dict[int, str] = {}
+        courses = await get_relevant_courses(client, now)
+        for c in courses:
+            course_names[c.id] = _course_label(c)
+
         raw_items = await client.list_planner_items(
             start_date=now,
             end_date=end_date,
@@ -234,15 +223,6 @@ async def get_todo(
 
     # Sort by plannable_date
     filtered.sort(key=lambda i: i.plannable_date or _EPOCH)
-
-    # Build course name lookup
-    course_names: dict[int, str] = {}
-    async with CanvasClient(settings=settings) as client:
-        courses = await client.list_courses(enrollment_state="active")
-        for c in courses:
-            cid = c.get("id")
-            if isinstance(cid, int):
-                course_names[cid] = c.get("name", f"Course {cid}")
 
     lines = [f"To-Do (next {days} days):"]
     for item in filtered[:_MAX_TODO_ITEMS]:

@@ -26,7 +26,7 @@ async def get_dashboard(days: int = 7) -> str:
         ("To-Do", get_todo(days=days)),
         ("Grades", get_grades()),
         ("Recent Feedback", get_recent_feedback(days=days)),
-        ("Recent Announcements", get_recent_announcements(days=days)),
+        ("Recent Announcements", get_recent_announcements(days=days, compact=True)),
     ]
 
     results = await asyncio.gather(*[coro for _, coro in sections], return_exceptions=True)

@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from canvas_mcp.client import CanvasClient, CanvasError
 from canvas_mcp.config import get_settings
 from canvas_mcp.models import Course, Enrollment, Submission
+from canvas_mcp.tools._courses import _course_label, get_relevant_courses
 
 logger = logging.getLogger(__name__)
 
@@ -44,22 +45,6 @@ def _truncate(text: str | None, max_len: int) -> str:
     return text[: max_len - 1] + "…"
 
 
-def _is_course_relevant(course: Course, now: datetime) -> bool:
-    if course.concluded:
-        return False
-    return not (course.end_at and course.end_at < now)
-
-
-def _course_label(course: Course) -> str:
-    return course.course_code or course.name
-
-
-async def _get_relevant_courses(client: CanvasClient, now: datetime) -> list[Course]:
-    raw_courses = await client.list_courses(enrollment_state="active", include=["concluded"])
-    courses = [Course.model_validate(c) for c in raw_courses]
-    return [c for c in courses if _is_course_relevant(c, now)]
-
-
 async def get_grades(course_id: int | None = None) -> str:
     """Show current grades across active, non-concluded courses."""
     settings = get_settings()
@@ -68,7 +53,7 @@ async def get_grades(course_id: int | None = None) -> str:
         enrollments_raw = await client.list_enrollments(
             types=["StudentEnrollment"], states=["active"]
         )
-        courses = await _get_relevant_courses(client, now)
+        courses = await get_relevant_courses(client, now)
         course_map = {c.id: c for c in courses}
 
         if course_id is not None:
@@ -121,7 +106,7 @@ async def get_recent_feedback(
     now = datetime.now(UTC)
     graded_since = now - timedelta(days=days)
     async with CanvasClient(settings=settings) as client:
-        courses = await _get_relevant_courses(client, now)
+        courses = await get_relevant_courses(client, now)
         if course_id is not None:
             courses = [c for c in courses if c.id == course_id]
             if not courses:
