@@ -1,0 +1,135 @@
+{
+  "generated_at": "2026-12-17T21:49:46+00:00",
+  "courses": [
+    { "id": 101, "name": "Synthetic Algebra", "label": "SYN101" },
+    { "id": 102, "name": "Intro to Basket Weaving", "label": "BWV210" },
+    { "id": 103, "name": "Advanced Cloud Watching", "label": "ACW204" }
+  ],
+  "upcoming": [
+    {
+      "course": "SYN101",
+      "course_id": 101,
+      "assignment": "Problem set 7",
+      "assignment_id": 9001,
+      "due_at": "2026-12-18T23:59:00Z",
+      "points_possible": 12.0,
+      "html_url": "https://example.com/courses/101/assignments/9001",
+      "days_until_due": 1
+    },
+    {
+      "course": "BWV210",
+      "course_id": 102,
+      "assignment": "Twined basket plan",
+      "assignment_id": 8001,
+      "due_at": "2026-12-21T08:00:00Z",
+      "points_possible": 5.0,
+      "html_url": "https://example.com/courses/102/assignments/8001",
+      "days_until_due": 4
+    },
+    {
+      "course": "ACW204",
+      "course_id": 103,
+      "assignment": "Cloud journal entry",
+      "assignment_id": 7001,
+      "due_at": null,
+      "points_possible": null,
+      "html_url": null,
+      "days_until_due": null
+    }
+  ],
+  "late": [
+    {
+      "course": "SYN101",
+      "course_id": 101,
+      "assignment": "Problem set 6",
+      "assignment_id": 9000,
+      "due_at": "2026-12-10T23:59:00Z",
+      "points_possible": 12.0,
+      "html_url": "https://example.com/courses/101/assignments/9000",
+      "days_until_due": -7
+    },
+    {
+      "course": "BWV210",
+      "course_id": 102,
+      "assignment": "Woven coil notebook check",
+      "assignment_id": 8002,
+      "due_at": "2026-12-15T10:00:00Z",
+      "points_possible": 5.0,
+      "html_url": "https://example.com/courses/102/assignments/8002",
+      "days_until_due": -2
+    }
+  ],
+  "news": {
+    "announcements": [
+      {
+        "course_id": 101,
+        "course": "SYN101",
+        "title": "Extra office hours this week",
+        "posted_at": "2026-12-17T09:00:00Z",
+        "author": "Prof. Example",
+        "excerpt": "I will hold extra office hours on Thursday afternoon before the exam. Bring your problem sets and questions.",
+        "html_url": "https://example.com/courses/101/discussion_topics/1"
+      },
+      {
+        "course_id": 102,
+        "course": "BWV210",
+        "title": "Field trip to the campus willow farm",
+        "posted_at": "2026-12-16T14:30:00Z",
+        "author": "Dr. Wicker",
+        "excerpt": "We will visit the campus willow farm on Friday morning. Wear boots and bring a packed lunch.",
+        "html_url": "https://example.com/courses/102/discussion_topics/2"
+      },
+      {
+        "course_id": 103,
+        "course": "ACW204",
+        "title": "Cumulus vs stratus: recap slides posted",
+        "posted_at": "2026-12-14T08:15:00Z",
+        "author": "Ms. Nimbus",
+        "excerpt": "The recap slides from Tuesday's lecture are now available in the course Files section.",
+        "html_url": "https://example.com/courses/103/discussion_topics/3"
+      }
+    ],
+    "unread_inbox": 2,
+    "activity": [
+      { "kind": "Announcement", "unread": 1, "total": 3 },
+      { "kind": "Submission", "unread": 4, "total": 9 },
+      { "kind": "Discussion", "unread": 2, "total": 5 }
+    ]
+  },
+  "schedule": {
+    "error": "Schedule service unavailable (sample error state)"
+  },
+  "grades": {
+    "grades": [
+      { "course_id": 101, "course": "SYN101", "current_score": 84.5, "current_grade": "B", "final_score": null },
+      { "course_id": 102, "course": "BWV210", "current_score": 92.0, "current_grade": "A", "final_score": null },
+      { "course_id": 103, "course": "ACW204", "current_score": null, "current_grade": null, "final_score": null }
+    ],
+    "recent_feedback": [
+      {
+        "course_id": 101,
+        "course": "SYN101",
+        "assignment_id": 9000,
+        "assignment": "Problem set 6",
+        "score": 9.0,
+        "points_possible": 12.0,
+        "grade": null,
+        "graded_at": "2026-12-16T18:20:00Z",
+        "comment_count": 2,
+        "html_url": "https://example.com/courses/101/assignments/9000/submissions/1"
+      },
+      {
+        "course_id": 102,
+        "course": "BWV210",
+        "assignment_id": 8002,
+        "assignment": "Twined basket",
+        "score": 5.0,
+        "points_possible": 5.0,
+        "grade": "Pass",
+        "graded_at": "2026-12-15T12:00:00Z",
+        "comment_count": 0,
+        "html_url": "https://example.com/courses/102/assignments/8002/submissions/1"
+      }
+    ]
+  }
+}

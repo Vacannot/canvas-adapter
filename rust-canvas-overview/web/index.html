@@ -9,7 +9,62 @@
   <script type="module" src="/assets/app.js"></script>
 </head>
 <body>
-  <!-- OWNER: Worker I. Placeholder until the dashboard UI is built. -->
-  <main><h1>Canvas overview</h1><p>Loading…</p></main>
+  <header class="topbar">
+    <div class="topbar-head">
+      <h1>Canvas overview</h1>
+      <p id="status" class="status" role="status" aria-live="polite">Loading…</p>
+    </div>
+    <div class="topbar-controls">
+      <form id="controls" class="controls">
+        <fieldset class="control">
+          <legend>Look ahead</legend>
+          <label><input type="radio" name="days" value="7" checked><span>7 days</span></label>
+          <label><input type="radio" name="days" value="14"><span>14</span></label>
+          <label><input type="radio" name="days" value="30"><span>30</span></label>
+        </fieldset>
+        <fieldset class="control">
+          <legend>Look back</legend>
+          <label><input type="radio" name="days_back" value="7"><span>7 days</span></label>
+          <label><input type="radio" name="days_back" value="14" checked><span>14</span></label>
+          <label><input type="radio" name="days_back" value="30"><span>30</span></label>
+        </fieldset>
+      </form>
+      <button id="refresh" type="button" class="btn">Refresh</button>
+    </div>
+  </header>
+  <div id="banner" class="banner" role="alert" hidden>
+    <p id="banner-text" class="banner-text"></p>
+    <button id="retry" type="button" class="btn">Retry</button>
+  </div>
+  <main id="main" class="main" aria-busy="true">
+    <ul id="summary" class="summary" aria-label="Counts at a glance"></ul>
+    <div class="grid">
+      <article class="card card-late" id="card-late">
+        <h2>Late / missing</h2>
+        <div class="card-body" id="body-late"><p class="card-msg">Loading…</p></div>
+      </article>
+      <article class="card" id="card-upcoming">
+        <h2>Upcoming</h2>
+        <div class="card-body" id="body-upcoming"><p class="card-msg">Loading…</p></div>
+      </article>
+      <article class="card" id="card-announcements">
+        <h2>Announcements</h2>
+        <div class="card-body" id="body-announcements"><p class="card-msg">Loading…</p></div>
+      </article>
+      <article class="card" id="card-grades">
+        <h2>Grades</h2>
+        <div class="card-body" id="body-grades"><p class="card-msg">Loading…</p></div>
+      </article>
+      <article class="card" id="card-feedback">
+        <h2>Recent feedback</h2>
+        <div class="card-body" id="body-feedback"><p class="card-msg">Loading…</p></div>
+      </article>
+      <article class="card" id="card-schedule">
+        <h2>Schedule & to-do</h2>
+        <div class="card-body" id="body-schedule"><p class="card-msg">Loading…</p></div>
+      </article>
+    </div>
+  </main>
+  <noscript><p class="banner" role="alert">This dashboard needs JavaScript enabled.</p></noscript>
 </body>
 </html>
