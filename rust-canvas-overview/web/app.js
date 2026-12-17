@@ -7,6 +7,7 @@ const state = {
   data: null,
   days: 7,
   daysBack: 14,
+  lateSince: 60,
   lastFetch: 0,
   inFlight: false,
   timer: 0,
@@ -406,6 +407,7 @@ async function ensureConfig() {
   const defaults = config && typeof config.defaults === "object" && config.defaults ? config.defaults : {};
   if (defaults.days !== undefined) state.days = Math.max(1, num(defaults.days, 7));
   if (defaults.days_back !== undefined) state.daysBack = Math.max(0, num(defaults.days_back, 14));
+  if (defaults.late_since !== undefined) state.lateSince = Math.max(0, num(defaults.late_since, 60));
   syncControls();
   scheduleAuto();
 }
@@ -419,7 +421,9 @@ async function load({ fresh = false } = {}) {
     await ensureConfig();
     const url = state.sample
       ? "/assets/sample-dashboard.json"
-      : `/api/dashboard?days=${state.days}&days_back=${state.daysBack}${fresh ? "&fresh=1" : ""}`;
+      : `/api/dashboard?days=${state.days}&days_back=${state.daysBack}` +
+        // Looking back further than the late-list cutoff should also reveal older late work.
+        `&late_since=${Math.max(state.lateSince, state.daysBack)}${fresh ? "&fresh=1" : ""}`;
     const data = await fetchJson(url);
     if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("invalid dashboard payload");
     state.data = data;
