@@ -112,3 +112,37 @@ class Assignment(BaseModel):
         if value is None:
             return None
         return html_to_markdown(str(value))
+
+
+# Phase 2 "at a glance" models (Worker F)
+class CalendarEvent(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: int
+    title: str
+    start_at: datetime | None = None
+    end_at: datetime | None = None
+    all_day: bool = False
+    location_name: str | None = None
+    context_code: str | None = None
+    html_url: str | None = None
+
+
+class PlannerItem(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: int
+    plannable_type: str
+    plannable: dict[str, Any] | None = None
+    plannable_date: datetime | None = None
+    course_id: int | None = None
+    html_url: str | None = None
+    submissions: dict[str, Any] | bool = False
+
+
+class ActivitySummaryItem(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    type: str
+    count: int
+    unread_count: int | str | None = None
