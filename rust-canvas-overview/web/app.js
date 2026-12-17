@@ -57,6 +57,8 @@ function isSectionError(value) {
 }
 
 function num(value, fallback) {
+  // Number(null) and Number("") are 0, which would turn "no score yet" into "0%".
+  if (value === null || value === undefined || value === "") return fallback;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
 }
@@ -223,7 +225,8 @@ function renderFeedback(body, section) {
     const score = num(row.score, null);
     const points = num(row.points_possible, null);
     if (score !== null) parts.push(points !== null ? `${score} / ${points}` : String(score));
-    if (row.grade) parts.push(String(row.grade));
+    // Skip the grade when it only repeats the score (e.g. "1 / 1 · 1"); keep "A", "complete", etc.
+    if (row.grade && (score === null || num(row.grade, null) !== score)) parts.push(String(row.grade));
     if (row.graded_at) parts.push(`graded ${relTime(row.graded_at)}`);
     const comments = num(row.comment_count, 0);
     if (comments > 0) parts.push(`${comments} ${comments === 1 ? "comment" : "comments"}`);
