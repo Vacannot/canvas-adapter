@@ -35,6 +35,8 @@ async fn run() -> anyhow::Result<()> {
 
     let opts = OverviewOptions {
         days: args.days,
+        late_since_days: args.late_since,
+        include_concluded: args.all_courses,
         now: Utc::now(),
     };
     let mut overview = build_overview(&client, &opts).await?;

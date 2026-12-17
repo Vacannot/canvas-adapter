@@ -60,6 +60,8 @@ impl CanvasClient {
     pub async fn list_active_courses(&self) -> Result<Vec<Course>, CanvasError> {
         let params = vec![
             ("enrollment_state", "active".to_string()),
+            ("include[]", "term".to_string()),
+            ("include[]", "concluded".to_string()),
             ("per_page", "100".to_string()),
         ];
         self.get_paginated("/api/v1/courses", &params).await

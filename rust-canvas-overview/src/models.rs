@@ -7,6 +7,10 @@ pub struct Course {
     pub name: String,
     #[serde(default)]
     pub course_code: Option<String>,
+    #[serde(default)]
+    pub concluded: bool,
+    #[serde(default)]
+    pub end_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -19,6 +23,8 @@ pub struct Submission {
     pub missing: bool,
     #[serde(default)]
     pub late: bool,
+    #[serde(default)]
+    pub excused: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -35,4 +41,6 @@ pub struct Assignment {
     pub html_url: Option<String>,
     #[serde(default)]
     pub submission: Option<Submission>,
+    #[serde(default)]
+    pub submission_types: Vec<String>,
 }

@@ -50,6 +50,32 @@ async fn requests_carry_bearer_authorization_header() {
 }
 
 #[tokio::test]
+async fn list_active_courses_requests_term_and_concluded_includes() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses"))
+        .and(query_param("include[]", "term"))
+        .and(query_param("include[]", "concluded"))
+        .and(query_param("enrollment_state", "active"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id": 1, "name": "Algorithms", "concluded": true}
+        ])))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = CanvasClient::new(&test_config(&server)).expect("client should build");
+    let courses = client
+        .list_active_courses()
+        .await
+        .expect("request should succeed");
+
+    assert_eq!(courses.len(), 1);
+    assert!(courses[0].concluded);
+}
+
+#[tokio::test]
 async fn follows_link_header_pagination_across_pages() {
     let server = MockServer::start().await;
 

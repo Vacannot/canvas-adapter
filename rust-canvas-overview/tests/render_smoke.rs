@@ -8,6 +8,8 @@ fn sample_overview() -> Overview {
         id: 1,
         name: "Algorithms".to_string(),
         course_code: Some("CS 101".to_string()),
+        concluded: false,
+        end_at: None,
     };
 
     let upcoming_assignment = Assignment {
@@ -22,6 +24,7 @@ fn sample_overview() -> Overview {
         points_possible: Some(100.0),
         html_url: Some("https://example.test/courses/1/assignments/10".to_string()),
         submission: None,
+        submission_types: Vec::new(),
     };
 
     let late_assignment = Assignment {
@@ -40,7 +43,9 @@ fn sample_overview() -> Overview {
             submitted_at: None,
             missing: true,
             late: false,
+            excused: false,
         }),
+        submission_types: Vec::new(),
     };
 
     Overview {

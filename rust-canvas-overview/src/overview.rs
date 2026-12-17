@@ -22,14 +22,72 @@ pub struct Overview {
 #[derive(Debug, Clone)]
 pub struct OverviewOptions {
     pub days: u32,
+    pub late_since_days: u32,
+    pub include_concluded: bool,
     pub now: DateTime<Utc>,
+}
+
+/// Assignment types that never require an online submission.
+const NON_SUBMITTABLE_TYPES: [&str; 3] = ["none", "on_paper", "not_graded"];
+
+/// A course is relevant if it is not concluded and has not yet ended.
+pub fn is_relevant(course: &Course, now: DateTime<Utc>) -> bool {
+    !course.concluded && course.end_at.is_none_or(|end_at| end_at >= now)
+}
+
+/// Fetch active courses and keep only the relevant ones.
+pub async fn relevant_courses(
+    client: &CanvasClient,
+    now: DateTime<Utc>,
+) -> Result<Vec<Course>, CanvasError> {
+    let courses = client.list_active_courses().await?;
+    Ok(courses
+        .into_iter()
+        .filter(|course| is_relevant(course, now))
+        .collect())
+}
+
+/// An assignment can never be (usefully) late when it only accepts
+/// `none` / `on_paper` / `not_graded` submission types.
+fn is_submittable(assignment: &Assignment) -> bool {
+    assignment.submission_types.is_empty()
+        || assignment
+            .submission_types
+            .iter()
+            .any(|kind| !NON_SUBMITTABLE_TYPES.contains(&kind.as_str()))
+}
+
+/// Late items must be within the look-back window and not excused.
+fn is_actionably_late(assignment: &Assignment, opts: &OverviewOptions) -> bool {
+    let Some(due) = assignment.due_at else {
+        return false;
+    };
+    if due >= opts.now {
+        return false;
+    }
+    let cutoff = opts.now - Duration::days(i64::from(opts.late_since_days));
+    if due < cutoff {
+        return false;
+    }
+    if assignment
+        .submission
+        .as_ref()
+        .is_some_and(|submission| submission.excused)
+    {
+        return false;
+    }
+    is_submittable(assignment)
 }
 
 pub async fn build_overview(
     client: &CanvasClient,
     opts: &OverviewOptions,
 ) -> Result<Overview, CanvasError> {
-    let courses = client.list_active_courses().await?;
+    let courses = if opts.include_concluded {
+        client.list_active_courses().await?
+    } else {
+        relevant_courses(client, opts.now).await?
+    };
     let window_end = opts.now + Duration::days(i64::from(opts.days));
 
     type CourseBuckets = (Course, Option<Vec<Assignment>>, Option<Vec<Assignment>>);
@@ -93,10 +151,7 @@ pub async fn build_overview(
 
         if let Some(assignments) = unsubmitted {
             for assignment in assignments {
-                let Some(due) = assignment.due_at else {
-                    continue;
-                };
-                if due < opts.now {
+                if is_actionably_late(&assignment, opts) {
                     late_items.push(DueItem {
                         course: course.clone(),
                         assignment,
