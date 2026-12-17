@@ -731,22 +731,35 @@ async function fetchAnnouncementDetail(courseId, announcementId) {
 }
 
 async function loadRoute() {
-  const hash = window.location.hash || "#/";
-  const match = hash.match(/^#\/(\w+)(?:\/(\d+)\/(\d+))?/);
+  const hash = window.location.hash;
+  if (!hash || hash === "#" || hash === "#/" || hash === "#/dashboard") {
+    state.route.view = "dashboard";
+    document.getElementById("detail-view").hidden = true;
+    document.getElementById("dashboard-grid").hidden = false;
+    document.getElementById("summary").hidden = false;
+    if (state.data) {
+      // Coming back from a detail view: show what we have and restore the scroll position.
+      renderDashboard();
+      window.scrollTo(0, state.dashboardScroll || 0);
+      if (Date.now() - state.lastFetch > 60000) load();
+    } else {
+      await load();
+    }
+    return;
+  }
+
+  const match = hash.match(/^#\/(assignment|announcement)\/(\d+)\/(\d+)$/);
   if (!match) {
     navigateToDashboard();
     return;
   }
 
+  if (state.route.view === "dashboard") state.dashboardScroll = window.scrollY;
+  window.scrollTo(0, 0);
   const view = match[1];
   state.route.view = view;
 
-  if (view === "dashboard") {
-    document.getElementById("detail-view").hidden = true;
-    document.getElementById("dashboard-grid").hidden = false;
-    document.getElementById("summary").hidden = false;
-    await load();
-  } else if (view === "assignment" && match[2] && match[3]) {
+  if (view === "assignment" && match[2] && match[3]) {
     const courseId = parseInt(match[2], 10);
     const assignmentId = parseInt(match[3], 10);
     state.route.courseId = courseId;

@@ -365,7 +365,7 @@ async fn file_proxy_streams_bytes_with_correct_headers() {
     );
     assert_eq!(
         response.headers().get("Content-Disposition").unwrap(),
-        "attachment; filename=\"ps6.pdf\""
+        "attachment; filename=\"ps6.pdf\"; filename*=UTF-8''ps6.pdf"
     );
     assert_eq!(
         response.headers().get("X-Content-Type-Options").unwrap(),
@@ -451,7 +451,7 @@ async fn file_proxy_inline_for_images() {
     assert_eq!(response.status(), 200);
     assert_eq!(
         response.headers().get("Content-Disposition").unwrap(),
-        "inline; filename=\"diagram.png\""
+        "inline; filename=\"diagram.png\"; filename*=UTF-8''diagram.png"
     );
 }
 
@@ -511,13 +511,133 @@ async fn sanitizer_keeps_only_http_https_mailto_links() {
     assert!(sanitized.contains("mailto:test@example.com"));
     assert!(!sanitized.contains("javascript:alert"));
     assert!(!sanitized.contains("ftp://example.com"));
-    // Note: target="_blank" and rel="noopener noreferrer" are added by the frontend, not the sanitizer
+}
+
+fn router(server: &MockServer) -> axum::Router {
+    let config = test_config(server);
+    let client = CanvasClient::new(&config).expect("client should build");
+    let opts = canvas_overview::web::ServeOptions {
+        port: 7878,
+        open_browser: false,
+        refresh_secs: 0,
+        cache_ttl_secs: 0,
+        defaults: canvas_overview::dashboard::DashboardOptions {
+            days: 7,
+            days_back: 14,
+            late_since: 60,
+            all_courses: false,
+            sections: vec![],
+            now: chrono::Utc::now(),
+        },
+        canvas_base_url: server.uri(),
+        chat: None,
+    };
+    canvas_overview::web::app(std::sync::Arc::new(client), opts)
+}
+
+async fn get_status(router: axum::Router, uri: &str, host: &str) -> u16 {
+    use tower::ServiceExt;
+    router
+        .oneshot(
+            axum::http::Request::builder()
+                .uri(uri)
+                .header("Host", host)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
 }
 
 #[tokio::test]
 async fn bad_host_returns_403() {
-    // This test would be at the router level, not the function level
-    // We test the handler functions directly here, so this is covered by web_server tests
+    let server = MockServer::start().await;
+    for uri in [
+        "/api/assignment/1/2",
+        "/api/announcement/1/2",
+        "/api/file/3",
+    ] {
+        assert_eq!(
+            get_status(router(&server), uri, "evil.example:7878").await,
+            403,
+            "{uri}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn routes_map_canvas_404_and_large_files() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/files/999"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/files/1000"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(mock_file_metadata_large(&server)))
+        .mount(&server)
+        .await;
+    let host = "127.0.0.1:7878";
+    assert_eq!(
+        get_status(router(&server), "/api/file/999", host).await,
+        404
+    );
+    assert_eq!(
+        get_status(router(&server), "/api/file/1000", host).await,
+        413
+    );
+    assert_eq!(
+        get_status(router(&server), "/api/announcement/1/5", host).await,
+        404
+    );
+}
+
+#[tokio::test]
+async fn unsubmitted_past_due_with_null_score_is_late_not_graded() {
+    let server = MockServer::start().await;
+    let config = test_config(&server);
+    let client = CanvasClient::new(&config).expect("client should build");
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(mock_course()))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/5"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": 5, "name": "Lab", "due_at": "2020-01-01T00:00:00Z", "html_url": "https://x/a/5"
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/5/submissions/self"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "workflow_state": "unsubmitted", "score": null, "grade": null,
+            "missing": false, "late": false, "excused": null
+        })))
+        .mount(&server)
+        .await;
+    let detail = assignment_detail(&client, 1, 5).await.expect("detail");
+    assert_eq!(detail["status"], "late");
+}
+
+#[test]
+fn sanitizer_rewrites_wrapped_file_links_and_opens_links_in_new_tab() {
+    let base = "https://canvas.example.edu";
+    let html = r#"<a href="https://canvas.example.edu/courses/1/files/77/download?wrap=1">PDF</a><img src="/courses/1/files/78/preview"><a href="/courses/1/pages/intro">Intro</a><a href="https://other.example/files/9">Other</a>"#;
+    let out = sanitize_html(html, base);
+    assert!(out.contains(r#"href="/api/file/77""#), "{out}");
+    assert!(out.contains(r#"src="/api/file/78?inline=1""#), "{out}");
+    assert!(
+        out.contains("https://canvas.example.edu/courses/1/pages/intro"),
+        "{out}"
+    );
+    assert!(out.contains("https://other.example/files/9"), "{out}");
+    assert!(out.contains(r#"target="_blank""#), "{out}");
+    assert!(out.contains("noopener noreferrer"), "{out}");
 }
 
 #[tokio::test]

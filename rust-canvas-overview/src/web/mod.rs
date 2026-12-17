@@ -88,11 +88,6 @@ pub(crate) fn check_host(headers: &HeaderMap, state: &AppState) -> Result<(), Ap
     }
 }
 
-/// Placeholder handler for Phase 4 routes that are not implemented yet.
-pub(crate) async fn not_implemented() -> ApiError {
-    api_error(StatusCode::NOT_IMPLEMENTED, "not implemented yet")
-}
-
 /// Query parameters of `/api/dashboard` (all optional; defaults come from `ServeOptions`).
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct DashboardQuery {

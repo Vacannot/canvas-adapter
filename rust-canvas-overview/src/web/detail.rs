@@ -66,6 +66,24 @@ struct FilePath {
     file_id: i64,
 }
 
+/// Map a Canvas failure to the HTTP answer the page sees.
+fn canvas_failure(err: &CanvasError, what: &str) -> super::ApiError {
+    match err {
+        CanvasError::NotFound { .. } => {
+            api_error(StatusCode::NOT_FOUND, format!("{what} not found"))
+        }
+        CanvasError::Http(msg) if msg == FILE_TOO_LARGE => {
+            api_error(StatusCode::PAYLOAD_TOO_LARGE, "File is larger than 50 MB")
+        }
+        _ => api_error(
+            StatusCode::BAD_GATEWAY,
+            format!("Failed to fetch {what} from Canvas"),
+        ),
+    }
+}
+
+const FILE_TOO_LARGE: &str = "file too large";
+
 /// Handler for assignment detail.
 async fn assignment_detail_handler(
     headers: HeaderMap,
@@ -77,10 +95,7 @@ async fn assignment_detail_handler(
         .await
         .map_err(|e| {
             error!(%e, "assignment detail error");
-            api_error(
-                StatusCode::BAD_GATEWAY,
-                "Failed to fetch assignment from Canvas",
-            )
+            canvas_failure(&e, "Assignment")
         })?;
     Ok(axum::Json(value))
 }
@@ -96,10 +111,7 @@ async fn announcement_detail_handler(
         .await
         .map_err(|e| {
             error!(%e, "announcement detail error");
-            api_error(
-                StatusCode::BAD_GATEWAY,
-                "Failed to fetch announcement from Canvas",
-            )
+            canvas_failure(&e, "Announcement")
         })?;
     Ok(axum::Json(value))
 }
@@ -120,7 +132,7 @@ async fn file_proxy_handler(
     .await
     .map_err(|e| {
         error!(%e, "file proxy error");
-        api_error(StatusCode::BAD_GATEWAY, "Failed to fetch file from Canvas")
+        canvas_failure(&e, "File")
     })
 }
 
@@ -230,17 +242,13 @@ pub async fn announcement_detail(
     topic_id: i64,
 ) -> Result<serde_json::Value, CanvasError> {
     // GET /api/v1/courses/{c}/discussion_topics/{id}
-    let topic = client
-        .get_json::<serde_json::Value>(
-            &format!("/api/v1/courses/{course_id}/discussion_topics/{topic_id}"),
-            &[],
-        )
-        .await?;
-
-    // Get course info for label
-    let course = client
-        .get_json::<serde_json::Value>(&format!("/api/v1/courses/{course_id}"), &[])
-        .await?;
+    let topic_path = format!("/api/v1/courses/{course_id}/discussion_topics/{topic_id}");
+    let course_path = format!("/api/v1/courses/{course_id}");
+    let (topic, course) = tokio::join!(
+        client.get_json::<serde_json::Value>(&topic_path, &[]),
+        client.get_json::<serde_json::Value>(&course_path, &[]),
+    );
+    let (topic, course) = (topic?, course?);
 
     let course_code = course
         .get("course_code")
@@ -332,7 +340,7 @@ pub async fn file_proxy(
 
     // Refuse files over 50 MB
     if size > 50 * 1024 * 1024 {
-        return Err(CanvasError::Http("file too large".to_string()));
+        return Err(CanvasError::Http(FILE_TOO_LARGE.to_string()));
     }
 
     // Determine if we should send Authorization header
@@ -379,14 +387,10 @@ pub async fn file_proxy(
             "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "application/pdf"
         );
 
-    // Sanitize filename for Content-Disposition
-    let sanitized_name = sanitize_filename(display_name);
-
-    let disposition = if can_inline {
-        format!("inline; filename=\"{}\"", sanitized_name)
-    } else {
-        format!("attachment; filename=\"{}\"", sanitized_name)
-    };
+    let disposition = content_disposition(
+        if can_inline { "inline" } else { "attachment" },
+        display_name,
+    );
 
     // Stream the body
     let body_stream = response.bytes_stream().map_err(std::io::Error::other);
@@ -409,94 +413,70 @@ pub async fn file_proxy(
     Ok(response)
 }
 
-/// Sanitize HTML using ammonia, and rewrite Canvas file links.
+/// Sanitize Canvas HTML with ammonia and point Canvas file links at our file proxy.
+///
+/// Relative links are made absolute against the Canvas base URL, only `http`, `https` and
+/// `mailto` survive, and every link opens in a new tab with `rel="noopener noreferrer"`.
 pub fn sanitize_html(html: &str, canvas_base_url: &str) -> String {
-    // First, use ammonia to clean the HTML
-    let clean = ammonia::clean(html);
-
-    // Remove non-http(s)/mailto links (ftp, javascript, etc.)
-    let filtered = filter_allowed_links(&clean);
-
-    // Then rewrite Canvas file links
-    rewrite_canvas_file_links(&filtered, canvas_base_url)
+    let mut builder = ammonia::Builder::default();
+    builder
+        .url_schemes(["http", "https", "mailto"].into_iter().collect())
+        .link_rel(Some("noopener noreferrer"))
+        .set_tag_attribute_value("a", "target", "_blank");
+    if let Ok(base) = ammonia::Url::parse(&format!("{}/", canvas_base_url.trim_end_matches('/'))) {
+        builder.url_relative(ammonia::UrlRelative::RewriteWithBase(base));
+    } else {
+        builder.url_relative(ammonia::UrlRelative::Deny);
+    }
+    let clean = builder.clean(html).to_string();
+    rewrite_canvas_file_links(&clean, canvas_base_url)
 }
 
-/// Filter links to keep only http(s) and mailto, add target="_blank" and rel="noopener noreferrer".
-fn filter_allowed_links(html: &str) -> String {
+/// Rewrite `href`/`src` values that point at a Canvas file (`/courses/N/files/M[/...]` or
+/// `/files/M[/...]` on the Canvas host) to `/api/file/M` (`?inline=1` for `src`).
+fn rewrite_canvas_file_links(html: &str, canvas_base_url: &str) -> String {
     use regex::Regex;
 
-    // Match href attributes and filter by protocol
-    let re = Regex::new(r#"(href|src)\s*=\s*["']([^"']*)["']"#).unwrap();
+    let Some(origin) = url::Url::parse(canvas_base_url)
+        .ok()
+        .map(|u| u.origin().ascii_serialization())
+    else {
+        return html.to_string();
+    };
+    let pattern = format!(
+        r#"(href|src)="{}(?:/courses/\d+)?/files/(\d+)(?:/[^"?]*)?(?:\?[^"]*)?""#,
+        regex::escape(&origin)
+    );
+    let Ok(re) = Regex::new(&pattern) else {
+        return html.to_string();
+    };
     re.replace_all(html, |caps: &regex::Captures| {
-        let _attr = &caps[1];
-        let url = &caps[2];
-
-        // Check if URL is allowed (http, https, mailto, or relative Canvas file links)
-        let allowed = url.starts_with("http://")
-            || url.starts_with("https://")
-            || url.starts_with("mailto:")
-            || url.starts_with("/courses/")
-            || url.starts_with("/files/");
-
-        if !allowed {
-            // Remove the attribute entirely by returning empty string
-            return "".to_string();
-        }
-
-        // For http/https/mailto links, add target="_blank" and rel="noopener noreferrer"
-        if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:") {
-            // This is a bit tricky with regex replace - we can't easily add attributes to the tag
-            // For now, just keep the link as-is. The frontend will handle target/rel.
-            return caps[0].to_string();
-        }
-
-        caps[0].to_string()
+        let attr = &caps[1];
+        let file_id = &caps[2];
+        let inline = if attr == "src" { "?inline=1" } else { "" };
+        format!(r#"{attr}="/api/file/{file_id}{inline}""#)
     })
     .to_string()
 }
 
-/// Rewrite Canvas file links in HTML to point to our file proxy.
-fn rewrite_canvas_file_links(html: &str, canvas_base_url: &str) -> String {
-    use regex::Regex;
-
-    // Pattern for /courses/{course_id}/files/{file_id} or /files/{file_id}
-    let canvas_host = url::Url::parse(canvas_base_url)
-        .ok()
-        .and_then(|u| u.host_str().map(|s| s.to_string()));
-
-    if let Some(host) = canvas_host {
-        // Match href/src with Canvas file URLs
-        let pattern = format!(
-            r#"(href|src)\s*=\s*["'](?:https?://{})?(?:/courses/\d+/files/|/files/)(\d+)(?:\?[^"']*)?["']"#,
-            regex::escape(&host)
-        );
-        if let Ok(re) = Regex::new(&pattern) {
-            return re
-                .replace_all(html, |caps: &regex::Captures| {
-                    let attr = &caps[1]; // href or src
-                    let file_id = &caps[2];
-                    let inline = if attr == "src" { "?inline=1" } else { "" };
-                    format!(r#"{attr}="/api/file/{file_id}{inline}""#)
-                })
-                .to_string();
-        }
-    }
-
-    // Also handle relative paths without host
-    let relative_pattern =
-        r#"(href|src)\s*=\s*["'](?:/courses/\d+/files/|/files/)(\d+)(?:\?[^"']*)?["']"#;
-    if let Ok(re) = Regex::new(relative_pattern) {
-        return re
-            .replace_all(html, |caps: &regex::Captures| {
-                let attr = &caps[1];
-                let file_id = &caps[2];
-                let inline = if attr == "src" { "?inline=1" } else { "" };
-                format!(r#"{attr}="/api/file/{file_id}{inline}""#)
-            })
-            .to_string();
-    }
-
-    html.to_string()
+/// `Content-Disposition` value with an ASCII fallback name and an RFC 5987 UTF-8 name, so
+/// file names like "Läsanvisning.pdf" survive.
+fn content_disposition(kind: &str, name: &str) -> String {
+    let fallback: String = sanitize_filename(name)
+        .chars()
+        .map(|c| if c.is_ascii() { c } else { '_' })
+        .collect();
+    let encoded: String = name
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    format!("{kind}; filename=\"{fallback}\"; filename*=UTF-8''{encoded}")
 }
 
 /// Sanitize filename for Content-Disposition header.
@@ -532,7 +512,8 @@ fn determine_assignment_status(
         if sub.get("workflow_state").and_then(|v| v.as_str()) == Some("graded") {
             return "graded";
         }
-        if sub.get("score").is_some() || sub.get("grade").is_some() {
+        let has = |key: &str| sub.get(key).is_some_and(|v| !v.is_null());
+        if has("score") || has("grade") {
             return "graded";
         }
     }
@@ -541,7 +522,7 @@ fn determine_assignment_status(
     if let Some(sub) = submission {
         if matches!(
             sub.get("workflow_state").and_then(|v| v.as_str()),
-            Some("submitted") | Some("turned_in")
+            Some("submitted") | Some("pending_review")
         ) {
             return "submitted";
         }
