@@ -1,0 +1,27 @@
+name: Rust
+
+on:
+  push:
+    paths:
+      - "rust-canvas-overview/**"
+  pull_request:
+    paths:
+      - "rust-canvas-overview/**"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust-canvas-overview
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-canvas-overview
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
