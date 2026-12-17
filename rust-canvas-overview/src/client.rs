@@ -98,7 +98,45 @@ impl CanvasClient {
         url
     }
 
-    async fn get_paginated<T: DeserializeOwned>(
+    /// Send a GET request and map non-2xx statuses to `CanvasError`.
+    async fn send(&self, url: &str) -> Result<reqwest::Response, CanvasError> {
+        let response = self
+            .http
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| CanvasError::Http(e.to_string()))?;
+
+        let status = response.status();
+        if !status.is_success() {
+            let retry_after = response
+                .headers()
+                .get(RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(parse_retry_after);
+            return Err(map_status(status, retry_after));
+        }
+        Ok(response)
+    }
+
+    /// GET a single (non-paginated) JSON resource, e.g. `/api/v1/conversations/unread_count`.
+    /// `path` is relative to the base URL (starts with `/api/v1/...`).
+    pub async fn get_json<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        params: &[(&str, String)],
+    ) -> Result<T, CanvasError> {
+        let url = self.build_url(path, params);
+        self.send(&url)
+            .await?
+            .json()
+            .await
+            .map_err(|e| CanvasError::Decode(e.to_string()))
+    }
+
+    /// GET a JSON array resource, following `Link: <...>; rel="next"` until exhausted.
+    /// Repeated params (e.g. `context_codes[]`) are passed as repeated tuples.
+    pub async fn get_paginated<T: DeserializeOwned>(
         &self,
         path: &str,
         params: &[(&str, String)],
@@ -112,28 +150,12 @@ impl CanvasClient {
                 break;
             }
 
-            let response = self
-                .http
-                .get(&url)
-                .send()
-                .await
-                .map_err(|e| CanvasError::Http(e.to_string()))?;
-
-            let status = response.status();
+            let response = self.send(&url).await?;
             let next_link = response
                 .headers()
                 .get(LINK)
                 .and_then(|value| value.to_str().ok())
                 .and_then(parse_next_link);
-            let retry_after = response
-                .headers()
-                .get(RETRY_AFTER)
-                .and_then(|value| value.to_str().ok())
-                .and_then(parse_retry_after);
-
-            if !status.is_success() {
-                return Err(map_status(status, retry_after));
-            }
 
             let page: Vec<T> = response
                 .json()

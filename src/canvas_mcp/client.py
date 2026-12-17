@@ -383,3 +383,107 @@ class CanvasClient:
         if not isinstance(data, dict):
             raise CanvasError("Canvas API returned an unexpected assignment payload")
         return data
+
+    # --- Phase 2 "at a glance" endpoints (frozen contract, see PLAN.md) ---
+
+    async def list_enrollments(
+        self,
+        *,
+        types: list[str] | None = None,
+        states: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """GET /api/v1/users/self/enrollments — includes `grades` for student enrollments."""
+        query: dict[str, Any] = {
+            "type[]": types or ["StudentEnrollment"],
+            "state[]": states or ["active"],
+            "per_page": 100,
+        }
+        results = await self.get_paginated("/api/v1/users/self/enrollments", params=query)
+        return [item for item in results if isinstance(item, dict)]
+
+    async def list_my_submissions(
+        self,
+        course_id: int,
+        *,
+        graded_since: datetime | None = None,
+        include: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """GET /api/v1/courses/:id/students/submissions for the current user."""
+        query: dict[str, Any] = {
+            "student_ids[]": ["self"],
+            "include[]": include or ["assignment", "submission_comments"],
+            "per_page": 100,
+        }
+        if graded_since is not None:
+            query["graded_since"] = graded_since.isoformat()
+        results = await self.get_paginated(
+            f"/api/v1/courses/{course_id}/students/submissions", params=query
+        )
+        return [item for item in results if isinstance(item, dict)]
+
+    async def list_missing_submissions(
+        self, *, course_ids: list[int] | None = None
+    ) -> list[dict[str, Any]]:
+        """GET /api/v1/users/self/missing_submissions — Canvas' own missing list."""
+        query: dict[str, Any] = {"filter[]": ["submittable"], "per_page": 100}
+        if course_ids:
+            query["course_ids[]"] = [str(cid) for cid in course_ids]
+        results = await self.get_paginated("/api/v1/users/self/missing_submissions", params=query)
+        return [item for item in results if isinstance(item, dict)]
+
+    async def list_calendar_events(
+        self,
+        *,
+        context_codes: list[str],
+        start_date: datetime,
+        end_date: datetime,
+        event_type: str = "event",
+    ) -> list[dict[str, Any]]:
+        """GET /api/v1/calendar_events (`event_type` is "event" or "assignment")."""
+        query: dict[str, Any] = {
+            "type": event_type,
+            "context_codes[]": context_codes,
+            "start_date": start_date.isoformat(),
+            "end_date": end_date.isoformat(),
+            "per_page": 100,
+        }
+        results = await self.get_paginated("/api/v1/calendar_events", params=query)
+        return [item for item in results if isinstance(item, dict)]
+
+    async def list_planner_items(
+        self,
+        *,
+        start_date: datetime,
+        end_date: datetime,
+        context_codes: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """GET /api/v1/planner/items — to-dos with per-item submission status."""
+        query: dict[str, Any] = {
+            "start_date": start_date.isoformat(),
+            "end_date": end_date.isoformat(),
+            "per_page": 100,
+        }
+        if context_codes:
+            query["context_codes[]"] = context_codes
+        results = await self.get_paginated("/api/v1/planner/items", params=query)
+        return [item for item in results if isinstance(item, dict)]
+
+    async def get_unread_conversation_count(self) -> int:
+        """GET /api/v1/conversations/unread_count -> int."""
+        data = await self.get("/api/v1/conversations/unread_count")
+        if isinstance(data, dict):
+            try:
+                return int(data.get("unread_count", 0))
+            except (TypeError, ValueError):
+                return 0
+        return 0
+
+    async def get_activity_summary(self) -> list[dict[str, Any]]:
+        """GET /api/v1/users/self/activity_stream/summary -> [{type, unread_count, count}]."""
+        data = await self.get(
+            "/api/v1/users/self/activity_stream/summary",
+            params={"only_active_courses": "true"},
+        )
+        if not isinstance(data, list):
+            return []
+        return [item for item in data if isinstance(item, dict)]

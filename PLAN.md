@@ -243,3 +243,205 @@ fixtures early against the frozen contract.
 2. `cargo clippy --all-targets -- -D warnings`
 3. `cargo test` (offline, mocked)
 4. `cargo run -- --days 14` and `cargo run -- --json` against the live `.env` token.
+
+---
+---
+
+# Phase 2 — "At a glance" dashboard
+
+Phase 1 above is **done** (committed `27a42d9`). Phase 2 adds everything else a student wants to see
+at a glance, to both the Rust CLI (`canvas-overview`) and the Python MCP server (as LLM tools).
+
+## What is "nice to have at a glance" — and where Canvas exposes it
+
+All endpoints are read-only `GET`s, verified live against Chalmers Canvas on 2026-12-17.
+
+| Info | Why it matters | Endpoint (student token) | Key fields |
+| --- | --- | --- | --- |
+| **Relevant courses only** | 18 "active" courses, 10 are concluded 2020–2021 courses that flood the late list | `GET /api/v1/courses?enrollment_state=active&include[]=term&include[]=concluded` | `concluded` (bool), `end_at`, `term.end_at` |
+| **Upcoming assignments** (done) | What is due soon | `GET /api/v1/courses/:id/assignments?bucket=upcoming&include[]=submission` | `due_at`, `points_possible` |
+| **Late / missing** (done, needs cleanup) | What I've missed | `bucket=unsubmitted` (existing) or `GET /api/v1/users/self/missing_submissions?filter[]=submittable` | `due_at`, `submission_types`, `submission.excused` |
+| **Current grades** | Standing per course | `GET /api/v1/users/self/enrollments?type[]=StudentEnrollment&state[]=active` | `course_id`, `grades.current_score`, `grades.current_grade`, `grades.final_score` |
+| **Recent feedback / newly graded** | 9 unread submission updates right now | `GET /api/v1/courses/:id/students/submissions?student_ids[]=self&include[]=assignment&include[]=submission_comments&graded_since=<iso>` | `score`, `grade`, `graded_at`, `assignment.name`, `assignment.points_possible`, `submission_comments[]` |
+| **Recent announcements** | News from teachers | `GET /api/v1/announcements?context_codes[]=course_<id>&start_date=<iso>&end_date=<iso>` | `title`, `posted_at`, `message` (HTML), `author.display_name`, `context_code` |
+| **Unread counts** | Inbox + activity badges | `GET /api/v1/conversations/unread_count`; `GET /api/v1/users/self/activity_stream/summary?only_active_courses=true` | `unread_count` (string!); `[{type, count, unread_count}]` |
+| **Schedule (lectures, exams, events)** | What's on this week | `GET /api/v1/calendar_events?type=event&context_codes[]=course_<id>&start_date&end_date` | `title`, `start_at`, `end_at`, `all_day`, `location_name`, `context_code`, `html_url` |
+| **Planner to-do with status** | Quizzes/discussions too, with submitted/graded/missing flags | `GET /api/v1/planner/items?start_date&end_date&context_codes[]=...` | `plannable_type`, `plannable.title`, `plannable_date`, `course_id`, `submissions` (object or `false`), `html_url` |
+
+Quirks: `context_codes[]` max is 10 per calendar request (chunk the list); `conversations/unread_count`
+returns `{"unread_count": "3"}` as a string; planner `submissions` is `false` for non-submittable
+items; announcement `message` is HTML (strip it).
+
+## Relevance rule (applies everywhere)
+
+A course is **relevant** if `concluded != true` AND (`end_at` is null OR `end_at >= now`).
+Late items additionally require `due_at >= now - late_since_days` (default 60) and exclude assignments
+whose `submission_types` are only `none`/`on_paper`/`not_graded`, or whose submission is `excused`.
+
+## Frozen contracts (already landed by the coordinator — code against these, don't change them)
+
+**Rust** (`rust-canvas-overview/src/`):
+- `CanvasClient::get_json<T>(path, params)` and `CanvasClient::get_paginated<T>(path, params)` are
+  now `pub`. Params are `&[(&str, String)]`; repeat a tuple for array params (`context_codes[]`).
+- `glance/mod.rs`: `GlanceContext { now, days_ahead, days_back, courses }` with
+  `context_codes()`, `course_label(id)`, plus free fns `course_label(&Course)` and
+  `course_id_from_context_code(&str)`.
+- `glance/{grades,news,schedule}.rs`: each has its section structs, a stub
+  `pub async fn fetch(client, ctx) -> Result<Section, CanvasError>` and `pub fn render(&Section) -> String`.
+  Workers replace stub bodies; struct fields are frozen (adding private helpers/tests is fine).
+
+**Python** (`src/canvas_mcp/client.py`, new methods on `CanvasClient`):
+`list_enrollments`, `list_my_submissions(course_id, graded_since=)`, `list_missing_submissions`,
+`list_calendar_events(context_codes, start_date, end_date, event_type=)`,
+`list_planner_items(start_date, end_date, context_codes=)`, `get_unread_conversation_count`,
+`get_activity_summary`.
+
+## Rules for every worker
+
+- Work only in your own Git worktree/branch; edit **only** the files you own (below).
+- Offline tests only (`wiremock` for Rust, `respx` for Python). No real token, no `.env` needed.
+- Before reporting done: Rust → `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`
+  in `rust-canvas-overview/`; Python → `uv run pytest && uv run ruff check . && uv run ruff format --check .`
+  (if `uv` is missing, use `.venv/Scripts/pytest.exe` / `ruff.exe` or `python -m pytest`).
+- Commit your work on your branch with a clear message. Do not push, do not merge.
+- Never print or log the token. Never write to stdout from Python server/tool code.
+
+---
+
+## Worker A — Rust: course relevance & late-list cleanup
+
+**Owns:** `src/models.rs`, `src/client.rs` (only `list_active_courses`/`list_assignments` + model
+fields), `src/overview.rs`, `src/cli.rs`, `tests/overview_integration.rs`, `tests/client_integration.rs`.
+
+1. `Course`: add `#[serde(default)] concluded: bool`, `end_at: Option<DateTime<Utc>>`.
+   `Assignment`: add `#[serde(default)] submission_types: Vec<String>`. `Submission`: add `#[serde(default)] excused: bool`
+   (all with `#[serde(default)]`, keep existing fields).
+2. `list_active_courses` adds `include[]=term` and `include[]=concluded`. Add
+   `pub fn is_relevant(course: &Course, now: DateTime<Utc>) -> bool` in `overview.rs` implementing
+   the relevance rule, and `pub async fn relevant_courses(client, now) -> Result<Vec<Course>, CanvasError>`.
+3. `build_overview` uses only relevant courses; `OverviewOptions` gains `late_since_days: u32`
+   (update all constructors incl. `main.rs` with 60 — you may touch the one line in `main.rs`).
+   Late filter per the relevance rule above.
+4. `cli.rs`: `--late-since <DAYS>` (default 60), `--all-courses` (bypass the relevance filter — add
+   `include_concluded: bool` to `OverviewOptions`).
+5. Tests: concluded course skipped; `end_at` in the past skipped; late item older than cutoff dropped;
+   `on_paper`-only and excused items dropped.
+
+## Worker B — Rust: grades & recent feedback (`glance/grades.rs`)
+
+**Owns:** `src/glance/grades.rs`, `tests/glance_grades.rs`.
+
+1. `fetch`: (a) `GET /api/v1/users/self/enrollments` with `type[]=StudentEnrollment`, `state[]=active`,
+   `per_page=100` → keep only enrollments whose `course_id` is in `ctx.courses`; map
+   `grades.{current_score,current_grade,final_score}` to `CourseGrade` (course label via
+   `ctx.course_label`). Sort by course label.
+   (b) For each course (bounded concurrency, `buffer_unordered(6)`):
+   `GET /api/v1/courses/{id}/students/submissions` with `student_ids[]=self`, `include[]=assignment`,
+   `include[]=submission_comments`, `graded_since=<now - days_back, RFC3339>`, `per_page=100` →
+   `RecentFeedback` for items with `graded_at` set; newest first; cap 15. A per-course failure logs
+   `tracing::warn!` and is skipped (don't fail the section).
+   Define private `Deserialize` structs for the raw JSON inside this file.
+2. `render`: `GRADES` table (Course, Score %, Grade) with "No grades published yet." empty state, then
+   `RECENT FEEDBACK (last N days)` table (Course, Assignment, Score "x / y", Graded, 💬 count) with
+   "No new feedback." empty state. Use `comfy-table` `ASCII_FULL` like `render.rs`. Since `render` gets
+   only the section, store nothing extra — print "RECENT FEEDBACK" without N.
+3. Tests (wiremock + fixed `ctx.now`): enrollment grades mapped & filtered to ctx courses; feedback
+   sorted newest-first with comment counts; one course 500 → section still Ok; render empty states.
+
+## Worker C — Rust: announcements & unread counts (`glance/news.rs`)
+
+**Owns:** `src/glance/news.rs`, `tests/glance_news.rs`.
+
+1. `fetch`: (a) `GET /api/v1/announcements` with one `context_codes[]` tuple per relevant course,
+   `start_date=now-days_back`, `end_date=now` (RFC3339), `per_page=100` → `AnnouncementItem`
+   (course id from `context_code` via `course_id_from_context_code`, author from
+   `author.display_name`, `excerpt` = HTML tags stripped with `regex`, entities `&amp; &lt; &gt; &quot; &#39; &nbsp;`
+   decoded, whitespace collapsed, truncated to 160 chars with `…`). Newest first, cap 10.
+   Skip the call entirely if `ctx.courses` is empty.
+   (b) `GET /api/v1/conversations/unread_count` → `unread_inbox` (value may be a JSON string or
+   number; failure → `None` + warn). (c) `GET /api/v1/users/self/activity_stream/summary` with
+   `only_active_courses=true` → `ActivityCount { kind: type, unread: unread_count, total: count }`,
+   drop entries with `total == 0`. Failure → empty vec + warn. Only (a) failing returns `Err`.
+2. `render`: one line `INBOX: N unread · Announcements 3/15 unread · Submission 9/14 unread …`, then
+   `ANNOUNCEMENTS` list: `YYYY-MM-DD  COURSE  Title — excerpt` (wrap-free, one per line), empty state
+   "No new announcements.".
+3. Tests: context codes sent as repeated params; HTML stripped/truncated; string `"3"` unread parsed;
+   unread endpoint 500 → `None`; render shows counts and empty state.
+
+## Worker D — Rust: calendar events & planner to-do (`glance/schedule.rs`)
+
+**Owns:** `src/glance/schedule.rs`, `tests/glance_schedule.rs`.
+
+1. `fetch`: (a) `GET /api/v1/calendar_events` with `type=event`, `start_date=now`,
+   `end_date=now+days_ahead`, `per_page=100`, `context_codes[]` chunked **≤10 per request** →
+   `ScheduleEvent` (course from `context_code`, `location_name` → location). Sort by `start_at`.
+   (b) `GET /api/v1/planner/items` with `start_date=now`, `end_date=now+days_ahead`, `per_page=100`
+   and `context_codes[]` for relevant courses → `TodoItem { title: plannable.title, kind: plannable_type,
+   due_at: plannable_date, course_id, status: truthy keys of submissions object (empty when false) }`.
+   Drop items whose status contains `submitted`, `graded` or `excused`. Sort by `due_at`.
+   Per-request failures in (a) or (b) → warn + skip; return Err only if both fail.
+2. `render`: `SCHEDULE (next N days)`-style list grouped by day `Mon 2026-12-21` then
+   `  10:00–12:00  COURSE  Title @ Location` (all-day → `all day`); empty "No events scheduled.".
+   Then `TO-DO` table (Course, Item, Type, Due, Status) with empty state "Nothing on your to-do list.".
+3. Tests: 12 courses → 2 calendar requests; planner `submissions: false` handled; submitted item
+   dropped; one failing endpoint still Ok; render grouping and empty states.
+
+## Worker E — Python MCP: grades & feedback tools
+
+**Owns:** new `src/canvas_mcp/tools/grades.py`, new `tests/tools/test_grades.py`, and **append-only**
+additions to `src/canvas_mcp/models.py` (new classes at the end; don't edit existing ones).
+
+1. Models: `Grades` (`current_score`, `current_grade`, `final_score`, `final_grade`), `Enrollment`
+   (`course_id`, `type`, `enrollment_state`, `grades: Grades | None`), `SubmissionComment`
+   (`author_name`, `comment` (cleaned), `created_at`), `Submission` (`assignment_id`, `score`, `grade`,
+   `graded_at`, `submitted_at`, `late`, `missing`, `excused`, `workflow_state`, `assignment: Assignment | None`,
+   `submission_comments: list[SubmissionComment]`).
+2. Tools (async, return concise Markdown strings):
+   - `get_grades(course_id: int | None = None)` — current score/grade per active course (names via
+     `client.list_courses`), skipping concluded courses (`include[]=concluded`).
+   - `get_recent_feedback(days: int = 14, course_id: int | None = None, limit: int = 15)` — newly graded
+     submissions across relevant courses, newest first, with score `x / y` and the latest teacher comment
+     (truncated to 300 chars).
+3. Tests with `respx`: grades formatting, concluded course skipped, feedback sorting + comment
+   truncation, empty states, a 404 course doesn't crash the tool.
+
+## Worker F — Python MCP: schedule, to-do & news tools
+
+**Owns:** new `src/canvas_mcp/tools/schedule.py`, new `tests/tools/test_schedule.py`, and
+**append-only** additions to `src/canvas_mcp/models.py` (separate block from Worker E; name classes
+`CalendarEvent`, `PlannerItem`, `ActivitySummaryItem`).
+
+1. Tools (async, concise Markdown):
+   - `get_schedule(days: int = 7, course_id: int | None = None)` — calendar events (chunk
+     `context_codes` ≤10), grouped by day.
+   - `get_todo(days: int = 7)` — planner items not yet submitted/graded/excused, with status flags.
+   - `get_unread_counts()` — inbox unread + activity summary (drop zero-total types).
+   Relevant courses = active and not `concluded` (`list_courses(..., **{"include[]": ["concluded"]})`).
+2. Tests with `respx`: chunking (12 courses → 2 calendar requests), planner `submissions: false`,
+   string unread count, empty states.
+
+## Worker G — Integration (starts after A–F are merged into `master` by the coordinator)
+
+**Owns:** Rust `src/main.rs`, `src/cli.rs` (new flags only), `src/render.rs`, `README.md`,
+`tests/render_smoke.rs`; Python `server.py`, `tools/__init__.py`, new `tools/dashboard.py`,
+`tests/conftest.py`, `tests/tools/test_courses.py`, `tests/tools/test_dashboard.py`, root `README.md`.
+
+1. Rust: default command prints the full dashboard: header line (date, N relevant courses), NEWS
+   counts line, UPCOMING, LATE, SCHEDULE/TO-DO, GRADES/FEEDBACK. Fetch sections concurrently with
+   `tokio::join!`; a failing section prints `  (unavailable: <error>)` instead of aborting.
+   `--sections upcoming,late,schedule,grades,news` (comma list) selects sections;
+   `--days-back <N>` (default 14). `--json` emits `{ "upcoming", "late", "schedule", "grades", "news" }`.
+   Keep `--late-only`/`--upcoming-only` working as aliases.
+2. Python: register `get_grades`, `get_recent_feedback`, `get_schedule`, `get_todo`,
+   `get_unread_counts`; add `get_dashboard(days: int = 7)` that calls the other tool functions
+   concurrently and joins their outputs under headings. Add the missing `tests/conftest.py` (shared
+   fixtures: settings env, respx router, sample course JSON) and `tests/tools/test_courses.py`.
+3. Update both READMEs with the new sections/tools.
+
+## Orchestration
+
+- Model for all workers: **`openrouter/z-ai/glm-5.3:free`** via OpenCode (fast and good with tools; the
+  OpenCode Zen `*-free` models hung on a smoke test).
+- Wave 1 (parallel): A, B, C, D. Wave 2: E, F (start as wave-1 slots free up). Wave 3: G.
+- Each worker gets its own child worktree + branch off `master`. The coordinator reviews, runs the
+  checks, merges in order A → B/C/D → E/F → G, then does the live end-to-end run.
