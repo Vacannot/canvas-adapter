@@ -1,4 +1,4 @@
-use clap::Parser;
+use clap::{Args, Parser, Subcommand};
 
 /// Dashboard sections, in canonical display order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -81,11 +81,11 @@ impl Section {
 )]
 pub struct CliArgs {
     /// Number of days to look ahead for upcoming assignments and schedule events.
-    #[arg(long, default_value_t = 7)]
+    #[arg(long, global = true, default_value_t = 7)]
     pub days: u32,
 
     /// Look-back window in days for recent announcements and newly graded feedback.
-    #[arg(long, default_value_t = 14)]
+    #[arg(long, global = true, default_value_t = 14)]
     pub days_back: u32,
 
     /// Emit the dashboard as JSON instead of text.
@@ -101,11 +101,11 @@ pub struct CliArgs {
     pub upcoming_only: bool,
 
     /// Only show late assignments from the last N days.
-    #[arg(long, default_value_t = 60)]
+    #[arg(long, global = true, default_value_t = 60)]
     pub late_since: u32,
 
     /// Include concluded / ended courses (bypass the relevance filter).
-    #[arg(long)]
+    #[arg(long, global = true)]
     pub all_courses: bool,
 
     /// Comma-separated subset of: news,upcoming,late,schedule,grades (default: all).
@@ -115,6 +115,35 @@ pub struct CliArgs {
         conflicts_with_all = ["late_only", "upcoming_only"]
     )]
     pub sections: Option<String>,
+
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum Command {
+    /// Start a local web dashboard (http://127.0.0.1:<port>) and open it in the browser.
+    Serve(ServeArgs),
+}
+
+/// Options for `canvas-overview serve`. FROZEN CONTRACT (PLAN.md Phase 3).
+#[derive(Debug, Clone, Args)]
+pub struct ServeArgs {
+    /// Port to listen on (always bound to 127.0.0.1 only).
+    #[arg(long, default_value_t = 7878)]
+    pub port: u16,
+
+    /// Do not open the dashboard in the default browser.
+    #[arg(long)]
+    pub no_open: bool,
+
+    /// How often the page refreshes its data, in seconds (0 disables auto-refresh).
+    #[arg(long, default_value_t = 300)]
+    pub refresh: u64,
+
+    /// How long fetched Canvas data is reused by the server, in seconds.
+    #[arg(long, default_value_t = 60)]
+    pub cache_ttl: u64,
 }
 
 impl CliArgs {

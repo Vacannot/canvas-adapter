@@ -120,6 +120,15 @@ pub fn render_dashboard_json(
     courses: &[Course],
     parts: &[(Section, SectionBody)],
 ) -> Result<String, serde_json::Error> {
+    serde_json::to_string_pretty(&dashboard_json_value(now, courses, parts))
+}
+
+/// The dashboard JSON object (see `render_dashboard_json`) as a `serde_json::Value`.
+pub fn dashboard_json_value(
+    now: DateTime<Utc>,
+    courses: &[Course],
+    parts: &[(Section, SectionBody)],
+) -> serde_json::Value {
     let mut map = serde_json::Map::new();
     map.insert(
         "generated_at".to_string(),
@@ -147,7 +156,7 @@ pub fn render_dashboard_json(
         };
         map.insert(section.json_key().to_string(), value);
     }
-    serde_json::to_string_pretty(&map)
+    serde_json::Value::Object(map)
 }
 
 #[derive(Serialize)]
@@ -158,6 +167,7 @@ struct JsonDueItem {
     assignment_id: i64,
     due_at: String,
     points_possible: Option<f64>,
+    html_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     days_until_due: Option<i64>,
 }
@@ -182,6 +192,7 @@ fn to_json_item(item: &DueItem, now: DateTime<Utc>) -> JsonDueItem {
             .map(|due| due.to_rfc3339())
             .unwrap_or_default(),
         points_possible: item.assignment.points_possible,
+        html_url: item.assignment.html_url.clone(),
         days_until_due,
     }
 }

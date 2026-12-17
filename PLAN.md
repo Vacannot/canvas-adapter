@@ -445,3 +445,147 @@ additions to `src/canvas_mcp/models.py` (new classes at the end; don't edit exis
 - Wave 1 (parallel): A, B, C, D. Wave 2: E, F (start as wave-1 slots free up). Wave 3: G.
 - Each worker gets its own child worktree + branch off `master`. The coordinator reviews, runs the
   checks, merges in order A → B/C/D → E/F → G, then does the live end-to-end run.
+
+---
+---
+
+# Phase 3 — Local web dashboard (`canvas-overview serve`)
+
+Phases 1–2 are **done**. Phase 3 adds a browser UI on top of the same data. It is a local
+single-user tool: the Rust binary serves a static page plus a JSON API on `127.0.0.1` only. The
+Canvas token never leaves the server process.
+
+```
+canvas-overview serve [--port 7878] [--no-open] [--refresh 300] [--cache-ttl 60]
+                      [--days 7] [--days-back 14] [--late-since 60] [--all-courses]
+```
+
+## Frozen contracts (already landed by the coordinator)
+
+- `src/dashboard.rs`: `DashboardOptions { days, days_back, late_since, all_courses, sections, now }`,
+  `Dashboard { now, courses, parts }`, `build_dashboard(client, opts)`, `Dashboard::to_text()`,
+  `Dashboard::to_json_value()`. The CLI (`main.rs`) is now a thin wrapper around these.
+- `src/cli.rs`: `Command::Serve(ServeArgs { port, no_open, refresh, cache_ttl })`; dashboard
+  flags are `global = true` so they also apply after `serve`.
+- `src/web/mod.rs`: `ServeOptions { port, open_browser, refresh_secs, cache_ttl_secs, defaults,
+  canvas_base_url }`, `app(client: Arc<CanvasClient>, opts) -> axum::Router`, `serve(client, opts)`.
+- Assets live in `rust-canvas-overview/web/` (`index.html`, `style.css`, `app.js`) and are embedded
+  into the binary with `include_str!`.
+
+## HTTP API
+
+| Route | Response |
+| --- | --- |
+| `GET /` | `web/index.html` (`text/html; charset=utf-8`) |
+| `GET /assets/style.css`, `GET /assets/app.js` | embedded assets with correct content types |
+| `GET /api/config` | `{"refresh_secs": 300, "canvas_base_url": "https://…", "version": "0.1.0", "defaults": {"days": 7, "days_back": 14, "late_since": 60, "all_courses": false, "sections": ["news","upcoming","late","schedule","grades"]}}` |
+| `GET /api/dashboard` | Dashboard JSON (below). Query params, all optional, default from `ServeOptions.defaults`: `days`, `days_back`, `late_since` (u32), `all_courses` (`true`/`false`), `sections` (comma list), `fresh=1` (bypass the cache). |
+
+Errors are JSON `{"error": "<message>"}`: invalid query → 400; course fetch failure → 502.
+A failing *section* is not an HTTP error: it appears as `{"error": "..."}` under its key.
+
+## Dashboard JSON (`/api/dashboard` and `canvas-overview --json`)
+
+```jsonc
+{
+  "generated_at": "2026-12-17T21:49:46+00:00",
+  "courses":  [{ "id": 41095, "name": "EMI084 Kretsanalys ht26", "label": "EMI084" }],
+  "upcoming": [{ "course": "EMI084", "course_id": 41095, "assignment": "Lab 2", "assignment_id": 1,
+                 "due_at": "RFC3339", "points_possible": 1.0, "html_url": "https://…", "days_until_due": 3 }],
+  "late":     [ /* same item shape as upcoming */ ],
+  "news":     { "announcements": [{ "course_id", "course", "title", "posted_at", "author", "excerpt", "html_url" }],
+                "unread_inbox": 0, "activity": [{ "kind": "Announcement", "unread": 3, "total": 15 }] },
+  "schedule": { "events": [{ "course_id", "course", "title", "start_at", "end_at", "all_day", "location", "html_url" }],
+                "todo":   [{ "course_id", "course", "title", "kind", "due_at", "status": ["missing"], "html_url" }] },
+  "grades":   { "grades": [{ "course_id", "course", "current_score", "current_grade", "final_score" }],
+                "recent_feedback": [{ "course_id", "course", "assignment_id", "assignment", "score",
+                                      "points_possible", "grade", "graded_at", "comment_count", "html_url" }] }
+}
+```
+Any section key may instead be `{"error": "message"}`, and keys for unselected sections are absent.
+Datetimes are RFC 3339 UTC strings or `null`.
+
+## Worker H — Rust web server (`src/web/`)
+
+**Owns:** `rust-canvas-overview/Cargo.toml` (+ `Cargo.lock`), `src/web/mod.rs` and any new
+`src/web/*.rs`, new `tests/web_*.rs`, and a new "Web dashboard" section in
+`rust-canvas-overview/README.md`. Must not edit `web/*` (Worker I) or other `src/` files.
+
+1. `app()`: axum 0.8 router with the routes above. Embed assets via
+   `include_str!("../../web/index.html")` etc. Set `Cache-Control: no-store` on API responses.
+   On the HTML response set `Content-Security-Policy: default-src 'self'; img-src 'self' data:;
+   style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'`
+   and `X-Content-Type-Options: nosniff` on everything.
+2. DNS-rebinding guard: reject (403 JSON error) any request whose `Host` header is not
+   `127.0.0.1:<port>` or `localhost:<port>` (tests construct `ServeOptions` with a known port).
+3. `/api/dashboard`: parse/validate query params (400 on bad values or unknown section names; reuse
+   `Section::parse_list`), build `DashboardOptions` with `now = Utc::now()`, call
+   `build_dashboard`, return `to_json_value()`. In-memory cache keyed by the normalized options
+   (excluding `now`) with `cache_ttl_secs` lifetime; `fresh=1` bypasses and refreshes it. Keep the
+   cache behind a `tokio::sync::Mutex` and do not hold the lock across the Canvas fetch.
+   Course-fetch failure → 502 `{"error"}`.
+4. `serve()`: bind `127.0.0.1:<port>` (never `0.0.0.0`), print `Canvas overview running at
+   http://127.0.0.1:<port>  (Ctrl+C to stop)`, open the browser with the `webbrowser` crate when
+   `open_browser` (failure → `tracing::warn!`, keep serving), graceful shutdown on Ctrl+C. If the
+   port is taken, return an error that names the port and suggests `--port`.
+5. Tests (`tests/web_server.rs`, offline: wiremock for Canvas + `tower::ServiceExt::oneshot`):
+   `/` returns HTML with the CSP header; assets have the right content types; `/api/config` shape;
+   `/api/dashboard` returns all section keys from mocked Canvas data; `sections=late` returns only
+   `late`; invalid `days=abc` → 400; unknown section → 400; bad `Host` → 403; a second request
+   within the TTL does not hit Canvas again (wiremock `expect(1)`), `fresh=1` does.
+
+## Worker I — Frontend (`rust-canvas-overview/web/`)
+
+**Owns:** `web/index.html`, `web/style.css`, `web/app.js`, new `web/sample-dashboard.json`.
+Must not edit any Rust file. Vanilla HTML/CSS/JS (ES module), **no build step, no dependencies,
+no external requests** (no CDNs, web fonts or analytics). Must run in current Chrome, Edge,
+Firefox and Safari.
+
+1. **Layout:** a header (title, "Updated <relative time>", a Refresh button, and controls for
+   look-ahead days 7/14/30 and look-back days 7/14/30), a summary strip of counts (late, due soon,
+   unread announcements, unread submission feedback, inbox), then a responsive card grid:
+   **Late / missing** (visually prominent), **Upcoming**, **Announcements**, **Grades**,
+   **Recent feedback**, **Schedule & to-do**. Every card handles three states: data, empty (friendly
+   message), and section error (`{"error"}` → short message in the card, rest of the page still works).
+2. **Card markup** (per modern web guidance "card"): `<article class="card">` root, a heading, then
+   content (`<ul>`, `<table>` or `<p>`), optional `<footer>`. Item titles are native links
+   (`<a href target="_blank" rel="noopener noreferrer">`) to `html_url` when present. Make each card a size
+   container (`container-type: inline-size`) and adapt its internals with `@container` rules, not
+   viewport media queries. Grid: `repeat(auto-fit, minmax(min(100%, 22rem), 1fr))`.
+3. **Announcements:** one `<details>` per item (non-exclusive; no headings inside `<summary>`);
+   summary = date · course · title, content = excerpt + "Open in Canvas" link. Remove the default
+   marker with `list-style: none` and draw a rotating chevron with `::before`; animate only under
+   `prefers-reduced-motion: no-preference`.
+4. **Theme** (per guidance "dark-mode"): `<meta name="color-scheme" content="light dark">` (already
+   present), `:root { color-scheme: light dark; }`, colour tokens via `light-dark()` with a
+   `@media (prefers-color-scheme: dark)` custom-property fallback. Meet WCAG AA contrast; never
+   rely on colour alone (late items also get a text badge such as "Late", "Due in 2 days").
+5. **Dates:** show local time with `Intl.DateTimeFormat` (the user's time zone, not UTC) and relative
+   phrases with `Intl.RelativeTimeFormat` ("in 3 days", "2 hours ago"). Use `lang` from
+   `navigator.language`.
+6. **Data flow:** on load fetch `/api/config`, then `/api/dashboard?days=…&days_back=…`. Refresh
+   button → `fresh=1`. Auto-refresh every `refresh_secs` (skip when `0`); pause while
+   `document.hidden` and refresh on becoming visible if stale. On fetch failure keep the last data
+   and show a non-blocking error banner with a Retry button. Show a loading state on first load
+   (`aria-busy="true"` on the main region).
+7. **Security:** build all DOM from data with `createElement`/`textContent` — **never** assign API
+   strings to `innerHTML` (announcement titles/excerpts come from teachers). Only put `http(s)` URLs
+   into `href`.
+8. **Offline dev mode:** create `web/sample-dashboard.json` with **synthetic** data (made-up
+   courses, teachers and assignments — no real data; this repo is public) covering every section,
+   including one section as `{"error": "…"}`. When the page URL contains `?sample`, `app.js` loads
+   `./sample-dashboard.json` instead of the API (and skips `/api/config`), so the UI can be
+   developed with any static file server.
+9. **Accessibility:** landmarks (`header`, `main`), one `h1`, card headings `h2`, visible
+   `:focus-visible` styles, the summary counts readable as text, and `aria-live="polite"` on the
+   "Updated …" status so refreshes are announced.
+
+Checks before reporting: `node --check web/app.js`; `python -m json.tool web/sample-dashboard.json`;
+manually confirm no `innerHTML` assignment uses API data (`grep -n innerHTML web/app.js`).
+
+## Orchestration
+
+- Worker H (Rust server): `openrouter/nvidia/nemotron-3-ultra-550b-a55b:free`.
+- Worker I (frontend): `openrouter/z-ai/glm-5.3:free`.
+- Both start in parallel from the Phase 3 contract commit; the coordinator merges H then I, then
+  runs `canvas-overview serve` against the live account and reviews the page in a browser.
