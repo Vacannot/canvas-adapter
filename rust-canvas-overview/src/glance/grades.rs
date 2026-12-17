@@ -159,25 +159,25 @@ async fn fetch_recent_feedback(client: &CanvasClient, ctx: &GlanceContext) -> Ve
     }
     let graded_since = (ctx.now - Duration::days(ctx.days_back.into())).to_rfc3339();
 
-    let per_course: Vec<(i64, Result<Vec<RawSubmission>, CanvasError>)> =
-        stream::iter(ctx.courses.iter())
-            .map(|course| {
-                let path = format!("/api/v1/courses/{}/students/submissions", course.id);
-                let params = vec![
-                    ("student_ids[]", "self".to_string()),
-                    ("include[]", "assignment".to_string()),
-                    ("include[]", "submission_comments".to_string()),
-                    ("graded_since", graded_since.clone()),
-                    ("per_page", "100".to_string()),
-                ];
-                async move {
-                    let result = client.get_paginated::<RawSubmission>(&path, &params).await;
-                    (course.id, result)
-                }
-            })
-            .buffer_unordered(FEEDBACK_CONCURRENCY)
-            .collect()
-            .await;
+    let course_ids: Vec<i64> = ctx.courses.iter().map(|c| c.id).collect();
+    let per_course: Vec<(i64, Result<Vec<RawSubmission>, CanvasError>)> = stream::iter(course_ids)
+        .map(|course_id| {
+            let path = format!("/api/v1/courses/{}/students/submissions", course_id);
+            let params = vec![
+                ("student_ids[]", "self".to_string()),
+                ("include[]", "assignment".to_string()),
+                ("include[]", "submission_comments".to_string()),
+                ("graded_since", graded_since.clone()),
+                ("per_page", "100".to_string()),
+            ];
+            async move {
+                let result = client.get_paginated::<RawSubmission>(&path, &params).await;
+                (course_id, result)
+            }
+        })
+        .buffer_unordered(FEEDBACK_CONCURRENCY)
+        .collect()
+        .await;
 
     let mut feedback: Vec<RecentFeedback> = Vec::new();
     for (course_id, result) in per_course {
