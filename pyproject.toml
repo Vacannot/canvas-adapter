@@ -1,0 +1,40 @@
+[project]
+name = "canvas-mcp"
+version = "0.1.0"
+description = "Read-only Canvas LMS MCP server"
+readme = "README.md"
+authors = [
+    { name = "Vacannot", email = "simon9916@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.29.0",
+    "markdownify>=1.2.4",
+    "mcp[cli]>=2.0",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
+]
+
+[project.scripts]
+canvas-mcp = "canvas_mcp.server:main"
+
+[build-system]
+requires = ["uv_build>=0.13.17,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "respx>=0.23.1",
+    "ruff>=0.17.8",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
