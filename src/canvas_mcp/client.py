@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import logging
 import re
+import time
+from collections import OrderedDict
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any, Self
@@ -15,6 +18,66 @@ logger = logging.getLogger(__name__)
 
 _LINK_ENTRY_RE = re.compile(r"<([^>]+)>\s*((?:;\s*[^,<]+)*)")
 _REL_RE = re.compile(r'rel\s*=\s*"?([^";,]+)"?', re.IGNORECASE)
+
+DEFAULT_CACHE_TTL = 300.0
+DEFAULT_CACHE_MAX_ENTRIES = 512
+_CACHE_MISS = object()
+
+
+@dataclass
+class _CacheEntry:
+    value: Any
+    expires_at: float
+
+
+class TTLCache:
+    """Small in-memory TTL cache with an LRU cap for cache entries."""
+
+    def __init__(self, ttl: float = DEFAULT_CACHE_TTL, max_entries: int = 512) -> None:
+        self.ttl = ttl
+        self.max_entries = max_entries
+        self._store: OrderedDict[Any, _CacheEntry] = OrderedDict()
+
+    @property
+    def enabled(self) -> bool:
+        return self.ttl > 0 and self.max_entries > 0
+
+    def get(self, key: Any) -> Any:
+        if not self.enabled:
+            return _CACHE_MISS
+        entry = self._store.get(key)
+        if entry is None:
+            return _CACHE_MISS
+        if entry.expires_at <= time.monotonic():
+            del self._store[key]
+            return _CACHE_MISS
+        self._store.move_to_end(key)
+        return entry.value
+
+    def set(self, key: Any, value: Any) -> None:
+        if not self.enabled:
+            return
+        self._store[key] = _CacheEntry(value, time.monotonic() + self.ttl)
+        self._store.move_to_end(key)
+        while len(self._store) > self.max_entries:
+            self._store.popitem(last=False)
+
+    def clear(self) -> None:
+        self._store.clear()
+
+
+def _freeze(value: Any) -> Any:
+    if isinstance(value, dict):
+        return tuple(sorted((str(k), _freeze(v)) for k, v in value.items()))
+    if isinstance(value, (list, tuple, set)):
+        return tuple(_freeze(v) for v in value)
+    return value
+
+
+def _cache_key(url: str, params: dict[str, Any] | None) -> tuple[Any, ...]:
+    if not params:
+        return (url,)
+    return (url, _freeze(params))
 
 
 def parse_next_link(link_header: str | None) -> str | None:
@@ -83,17 +146,26 @@ class CanvasClient:
         settings: Settings | None = None,
         timeout: float = 30.0,
         transport: httpx.AsyncBaseTransport | None = None,
+        cache_ttl: float | None = None,
+        cache_max_entries: int = DEFAULT_CACHE_MAX_ENTRIES,
     ) -> None:
         if settings is not None:
             base_url = settings.canvas_base_url
             api_token = settings.canvas_api_token
+            if cache_ttl is None:
+                cache_ttl = settings.canvas_cache_ttl_seconds
         elif base_url is None or api_token is None:
             resolved = get_settings()
             base_url = base_url or resolved.canvas_base_url
             api_token = api_token or resolved.canvas_api_token
+            if cache_ttl is None:
+                cache_ttl = resolved.canvas_cache_ttl_seconds
+        if cache_ttl is None:
+            cache_ttl = DEFAULT_CACHE_TTL
 
         self.base_url = base_url.rstrip("/")
         self._api_token = api_token
+        self._cache = TTLCache(cache_ttl, cache_max_entries)
         self._client = httpx.AsyncClient(
             base_url=self.base_url,
             headers={
@@ -179,14 +251,31 @@ class CanvasClient:
         except ValueError as exc:
             raise CanvasError("Canvas API returned invalid JSON") from exc
 
+    async def _get_page(
+        self,
+        url: str,
+        *,
+        params: dict[str, Any] | None = None,
+    ) -> tuple[Any, str | None]:
+        key = _cache_key(url, params)
+        cached = self._cache.get(key)
+        if cached is not _CACHE_MISS:
+            return cached
+
+        response = await self._request(url, params=params)
+        data = self._json(response)
+        page = (data, parse_next_link(response.headers.get("Link")))
+        self._cache.set(key, page)
+        return page
+
     async def get(
         self,
         path: str,
         *,
         params: dict[str, Any] | None = None,
     ) -> Any:
-        response = await self._request(path, params=params)
-        return self._json(response)
+        data, _ = await self._get_page(path, params=params)
+        return data
 
     async def iter_paginated(
         self,
@@ -199,15 +288,13 @@ class CanvasClient:
         seen: set[str] = set()
 
         while url:
-            response = await self._request(url, params=current_params)
-            data = self._json(response)
+            data, next_url = await self._get_page(url, params=current_params)
             if isinstance(data, list):
                 for item in data:
                     yield item
             elif data is not None:
                 yield data
 
-            next_url = parse_next_link(response.headers.get("Link"))
             if not next_url:
                 break
             if next_url in seen:
@@ -236,3 +323,63 @@ class CanvasClient:
             query["enrollment_state"] = enrollment_state
         results = await self.get_paginated("/api/v1/courses", params=query)
         return [item for item in results if isinstance(item, dict)]
+
+    async def list_announcements(
+        self,
+        *,
+        context_codes: list[str],
+        start_date: datetime | None = None,
+        end_date: datetime | None = None,
+        active_only: bool = False,
+        per_page: int | None = None,
+    ) -> list[dict[str, Any]]:
+        query: dict[str, Any] = {"context_codes[]": context_codes}
+        if start_date is not None:
+            query["start_date"] = start_date.isoformat()
+        if end_date is not None:
+            query["end_date"] = end_date.isoformat()
+        if active_only:
+            query["active_only"] = "true"
+        if per_page is not None:
+            query["per_page"] = per_page
+        results = await self.get_paginated("/api/v1/announcements", params=query)
+        return [item for item in results if isinstance(item, dict)]
+
+    async def get_course_modules(
+        self,
+        course_id: int,
+        *,
+        include_items: bool = True,
+    ) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {}
+        if include_items:
+            params["include[]"] = ["items"]
+        results = await self.get_paginated(
+            f"/api/v1/courses/{course_id}/modules",
+            params=params or None,
+        )
+        return [item for item in results if isinstance(item, dict)]
+
+    async def list_assignments(
+        self,
+        course_id: int,
+        *,
+        bucket: str | None = None,
+        order_by: str | None = None,
+        **params: Any,
+    ) -> list[dict[str, Any]]:
+        query = dict(params)
+        if bucket:
+            query["bucket"] = bucket
+        if order_by:
+            query["order_by"] = order_by
+        results = await self.get_paginated(
+            f"/api/v1/courses/{course_id}/assignments", params=query or None
+        )
+        return [item for item in results if isinstance(item, dict)]
+
+    async def get_assignment(self, course_id: int, assignment_id: int) -> dict[str, Any]:
+        data = await self.get(f"/api/v1/courses/{course_id}/assignments/{assignment_id}")
+        if not isinstance(data, dict):
+            raise CanvasError("Canvas API returned an unexpected assignment payload")
+        return data

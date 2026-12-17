@@ -40,6 +40,57 @@ class Course(BaseModel):
         return self.workflow_state == "available"
 
 
+class AnnouncementAuthor(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: int | None = None
+    display_name: str | None = None
+
+
+class Announcement(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: int
+    title: str
+    message: str | None = None
+    posted_at: datetime | None = None
+    html_url: str | None = None
+    context_code: str | None = None
+    course_id: int | None = None
+    author: AnnouncementAuthor | None = None
+    read_state: str | None = None
+
+    @field_validator("message", mode="before")
+    @classmethod
+    def clean_message(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        return html_to_markdown(str(value))
+
+
+class ModuleItem(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: int
+    title: str
+    type: str | None = None
+    html_url: str | None = None
+    page_url: str | None = None
+    content_id: int | None = None
+    url: str | None = None
+
+
+class Module(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: int
+    name: str
+    position: int | None = None
+    state: str | None = None
+    unlock_at: datetime | None = None
+    items: list[ModuleItem] = Field(default_factory=list)
+
+
 class Assignment(BaseModel):
     model_config = ConfigDict(extra="ignore")
 

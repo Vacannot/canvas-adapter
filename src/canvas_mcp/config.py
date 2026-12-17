@@ -15,6 +15,7 @@ class Settings(BaseSettings):
 
     canvas_base_url: str
     canvas_api_token: str
+    canvas_cache_ttl_seconds: float = 300.0
 
     @field_validator("canvas_base_url")
     @classmethod

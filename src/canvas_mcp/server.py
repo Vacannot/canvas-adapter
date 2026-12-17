@@ -4,7 +4,14 @@ import sys
 from mcp.server import MCPServer
 
 from canvas_mcp.config import get_settings
+from canvas_mcp.tools.announcements import get_recent_announcements
+from canvas_mcp.tools.assignments import (
+    get_assignment_details,
+    get_missing_submissions,
+    get_upcoming_assignments,
+)
 from canvas_mcp.tools.courses import list_active_courses
+from canvas_mcp.tools.modules import list_course_modules
 
 logging.basicConfig(
     level=logging.INFO,
@@ -14,6 +21,11 @@ logging.basicConfig(
 
 mcp = MCPServer("canvas-mcp")
 mcp.add_tool(list_active_courses)
+mcp.add_tool(get_upcoming_assignments)
+mcp.add_tool(get_assignment_details)
+mcp.add_tool(get_missing_submissions)
+mcp.add_tool(get_recent_announcements)
+mcp.add_tool(list_course_modules)
 
 
 def main() -> None:
