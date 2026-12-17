@@ -36,8 +36,13 @@ const dtFmt = new Intl.DateTimeFormat(state.lang, { month: "short", day: "numeri
 const dayFmt = new Intl.DateTimeFormat(state.lang, { month: "short", day: "numeric" });
 const relFmt = new Intl.RelativeTimeFormat(state.lang, { numeric: "auto" });
 
+/** Allow absolute http(s) URLs plus our own in-app routes (#/...) and file proxy (/api/file/N). */
 function safeUrl(url) {
-  return typeof url === "string" && /^https?:\/\//i.test(url) ? url : null;
+  if (typeof url !== "string") return null;
+  if (/^https?:\/\//i.test(url)) return url;
+  if (/^#\/[\w/%-]*$/.test(url)) return url;
+  if (/^\/api\/file\/\d+(\?inline=1)?$/.test(url)) return url;
+  return null;
 }
 
 function el(tag, attrs, ...children) {
@@ -135,15 +140,14 @@ function cardMsg(body, text, modifier) {
   body.append(el("p", { class: modifier ? `card-msg card-msg--${modifier}` : "card-msg" }, text));
 }
 
-function assignmentItem(item, badgeClass, badgeText, linkHandler) {
+/** In-app route for an assignment detail view (never a Canvas URL). */
+function assignmentHref(courseId, assignmentId) {
+  return `#/assignment/${encodeURIComponent(courseId)}/${encodeURIComponent(assignmentId)}`;
+}
+
+function assignmentItem(item, badgeClass, badgeText) {
   const badge = badgeText ? el("span", { class: `badge ${badgeClass}` }, badgeText) : null;
-  const link = el("a", { class: "item-title", href: item.html_url, target: "_blank", rel: "noopener noreferrer" }, item.assignment || "Untitled");
-  if (linkHandler) {
-    link.addEventListener("click", (e) => {
-      e.preventDefault();
-      linkHandler(item);
-    });
-  }
+  const link = el("a", { class: "item-title", href: assignmentHref(item.course_id, item.assignment_id) }, item.assignment || "Untitled");
   const meta = [];
   if (item.course) meta.push(item.course);
   const due = fmtDate(item.due_at);
@@ -154,7 +158,7 @@ function assignmentItem(item, badgeClass, badgeText, linkHandler) {
   return el("li", { class: "item" }, badge, link, el("span", { class: "item-meta" }, meta.join(" · ")));
 }
 
-function renderAssignmentList(body, items, badgeFn, emptyText, linkHandler) {
+function renderAssignmentList(body, items, badgeFn, emptyText) {
   if (!Array.isArray(items) || items.length === 0) {
     cardMsg(body, emptyText, "empty");
     return;
@@ -162,13 +166,13 @@ function renderAssignmentList(body, items, badgeFn, emptyText, linkHandler) {
   const list = el("ul", { class: "item-list" });
   for (const item of items) {
     const [badgeClass, badgeText] = badgeFn(item);
-    list.append(assignmentItem(item, badgeClass, badgeText, linkHandler));
+    list.append(assignmentItem(item, badgeClass, badgeText));
   }
   body.append(list);
 }
 
 function renderLate(body, section) {
-  renderAssignmentList(body, section, () => ["badge-late", "Late"], "Nothing late — nice work!", (item) => navigateToAssignment(item.course_id, item.assignment_id));
+  renderAssignmentList(body, section, () => ["badge-late", "Late"], "Nothing late — nice work!");
 }
 
 function renderUpcoming(body, section) {
@@ -181,7 +185,7 @@ function renderUpcoming(body, section) {
     }
     const rel = relTime(item.due_at);
     return rel ? ["badge-due", `Due ${rel}`] : ["badge-due", "No due date"];
-  }, "Nothing due in the next few days.", (item) => navigateToAssignment(item.course_id, item.assignment_id));
+  }, "Nothing due in the next few days.");
 }
 
 function renderAnnouncements(body, news) {
@@ -190,25 +194,16 @@ function renderAnnouncements(body, news) {
     cardMsg(body, "No new announcements.", "empty");
     return;
   }
+  const list = el("ul", { class: "item-list" });
   for (const item of items) {
-    const url = safeUrl(item.html_url);
-    const content = [el("p", { class: "ann-excerpt" }, item.excerpt || "No preview available.")];
-    if (url) {
-      content.push(el("a", { class: "item-title", href: url, target: "_blank", rel: "noopener noreferrer" }, "Open in Canvas"));
-    }
-    const detailsEl = el("details", { class: "ann" },
-      el("summary", {},
-        el("span", { class: "ann-date" }, fmtDay(item.posted_at) || "—"),
-        el("span", { class: "ann-course" }, item.course || ""),
-        el("span", { class: "ann-title" }, item.title || "Untitled")),
-      el("div", { class: "ann-body" }, content));
-    detailsEl.querySelector("summary").addEventListener("click", (e) => {
-      if (!detailsEl.open) {
-        navigateToAnnouncement(item.course_id, item.id);
-      }
-    });
-    body.append(detailsEl);
+    const href = `#/announcement/${encodeURIComponent(item.course_id)}/${encodeURIComponent(item.id)}`;
+    const meta = [fmtDay(item.posted_at) || "—", item.course || "", item.author || ""].filter(Boolean);
+    list.append(el("li", { class: "item" },
+      el("a", { class: "item-title", href }, item.title || "Untitled"),
+      el("span", { class: "item-meta" }, meta.join(" · ")),
+      item.excerpt ? el("p", { class: "ann-excerpt" }, item.excerpt) : null));
   }
+  body.append(list);
 }
 
 function renderGrades(body, section) {
@@ -251,7 +246,7 @@ function renderFeedback(body, section) {
     const comments = num(row.comment_count, 0);
     if (comments > 0) parts.push(`${comments} ${comments === 1 ? "comment" : "comments"}`);
     list.append(el("li", { class: "item" },
-      el("a", { class: "item-title", href: row.html_url, target: "_blank", rel: "noopener noreferrer" }, row.assignment || "Untitled"),
+      el("a", { class: "item-title", href: assignmentHref(row.course_id, row.assignment_id) }, row.assignment || "Untitled"),
       el("span", { class: "item-meta" }, parts.join(" · "))));
   }
   body.append(list);
@@ -487,7 +482,39 @@ function getStatusLabel(status) {
 function sanitizeAndAppendHtml(html, container) {
   const template = document.createElement("template");
   template.innerHTML = html;
+  // The server rewrites Canvas assignment/discussion/page links to in-app routes; keep those
+  // in this tab instead of the new-tab default it gives external links.
+  for (const link of template.content.querySelectorAll('a[href^="#/"]')) {
+    link.removeAttribute("target");
+    link.removeAttribute("rel");
+  }
   container.appendChild(template.content);
+}
+
+const SUBMISSION_TYPE_LABELS = {
+  online_upload: "File upload",
+  online_text_entry: "Text entry",
+  online_url: "Website URL",
+  online_quiz: "Quiz",
+  media_recording: "Media recording",
+  discussion_topic: "Discussion post",
+  external_tool: "External tool",
+  on_paper: "On paper",
+  none: "No submission",
+  student_annotation: "Annotation",
+};
+
+const GRADING_TYPE_LABELS = {
+  pass_fail: "Pass / fail",
+  points: "Points",
+  percent: "Percentage",
+  letter_grade: "Letter grade",
+  gpa_scale: "GPA scale",
+  not_graded: "Not graded",
+};
+
+function humanize(value, labels) {
+  return labels[value] || String(value).replace(/_/g, " ");
 }
 
 function createDetailHeader(backHref, title, courseLabel, status, dueAt, unlockAt, lockAt, pointsPossible, gradingType) {
@@ -502,18 +529,18 @@ function createDetailHeader(backHref, title, courseLabel, status, dueAt, unlockA
       unlockAt ? el("span", {}, el("span", {}, "Unlocks"), " ", fmtDate(unlockAt)) : null,
       lockAt ? el("span", {}, el("span", {}, "Locks"), " ", fmtDate(lockAt)) : null,
       pointsPossible !== null && pointsPossible !== undefined ? el("span", {}, el("span", {}, "Points"), " ", `${pointsPossible} pts`) : null,
-      gradingType ? el("span", {}, el("span", {}, "Grading"), " ", gradingType) : null
+      gradingType ? el("span", {}, el("span", {}, "Grading"), " ", humanize(gradingType, GRADING_TYPE_LABELS)) : null
     )
   );
   return header;
 }
 
-function createSubmissionCard(submission) {
+function createSubmissionCard(submission, pointsPossible) {
   const fields = [
-    { label: "State", value: submission.workflow_state || "—" },
+    { label: "State", value: submission.workflow_state ? humanize(submission.workflow_state, {}) : "—" },
     { label: "Submitted", value: submission.submitted_at ? fmtDate(submission.submitted_at) : "—" },
     { label: "Graded", value: submission.graded_at ? fmtDate(submission.graded_at) : "—" },
-    { label: "Score", value: submission.score !== null && submission.score !== undefined ? `${submission.score} / ${submission.points_possible || "—"}` : "—" },
+    { label: "Score", value: submission.score !== null && submission.score !== undefined ? (pointsPossible !== null && pointsPossible !== undefined ? `${submission.score} / ${pointsPossible}` : String(submission.score)) : "—" },
     { label: "Grade", value: submission.grade || "—" },
     { label: "Attempt", value: submission.attempt !== null && submission.attempt !== undefined ? submission.attempt : "—" },
     { label: "Late", value: submission.late ? "Yes" : "No" },
@@ -542,7 +569,7 @@ function createSubmissionCard(submission) {
       el("span", { class: "attachment-name" }, a.display_name || "Unnamed file"),
       el("span", { class: "attachment-meta" }, a.size ? `${(a.size / 1024).toFixed(1)} KB` : "", a.content_type ? ` · ${a.content_type}` : "")
     ),
-    el("a", { class: "attachment-link", href: a.url, target: "_blank", rel: "noopener noreferrer" }, "Open")
+    el("a", { class: "attachment-link", href: a.url ? `${a.url}?inline=1` : null, target: "_blank", rel: "noopener noreferrer" }, "Open")
   ));
 
   return el("section", { class: "detail-section" },
@@ -604,7 +631,7 @@ function createAttachmentsList(attachments) {
       el("span", { class: "attachment-name" }, a.display_name || "Unnamed file"),
       el("span", { class: "attachment-meta" }, a.size ? `${(a.size / 1024).toFixed(1)} KB` : "", a.content_type ? ` · ${a.content_type}` : "")
     ),
-    el("a", { class: "attachment-link", href: a.url, target: "_blank", rel: "noopener noreferrer" }, "Open")
+    el("a", { class: "attachment-link", href: a.url ? `${a.url}?inline=1` : null, target: "_blank", rel: "noopener noreferrer" }, "Open")
   ));
 
   return el("section", { class: "detail-section" },
@@ -643,8 +670,8 @@ function renderAssignmentDetail(assignment) {
   content.append(el("section", { class: "detail-section" },
     el("h2", {}, "Submission details"),
     el("div", { class: "detail-meta-row" },
-      el("span", {}, el("span", {}, "Types"), " ", (assignment.submission_types || []).join(", ") || "—"),
-      el("span", {}, el("span", {}, "Extensions"), " ", (assignment.allowed_extensions || []).join(", ") || "Any"),
+      el("span", {}, el("span", {}, "Submit as"), " ", (assignment.submission_types || []).map((t) => humanize(t, SUBMISSION_TYPE_LABELS)).join(", ") || "—"),
+      el("span", {}, el("span", {}, "File types"), " ", (assignment.allowed_extensions || []).map((x) => `.${x}`).join(", ") || "Any"),
       el("span", {}, el("span", {}, "Attempts"), " ", assignment.allowed_attempts > 0 ? assignment.allowed_attempts : "Unlimited")
     ),
     assignment.submit_url ? el("div", { style: "margin-top: 1rem;" },
@@ -653,7 +680,7 @@ function renderAssignmentDetail(assignment) {
   ));
 
   if (assignment.submission) {
-    content.append(createSubmissionCard(assignment.submission));
+    content.append(createSubmissionCard(assignment.submission, assignment.points_possible));
   } else {
     content.append(el("section", { class: "detail-section" },
       el("h2", {}, "Your submission"),
@@ -683,7 +710,8 @@ function renderAnnouncementDetail(announcement) {
   const backHref = "#/";
 
   container.append(
-    createDetailHeader(backHref, announcement.title || "Untitled", courseLabel, "upcoming", announcement.posted_at, null, null, null, null)
+    simpleDetailHeader(backHref, announcement.title || "Untitled", courseLabel,
+      [announcement.author, announcement.posted_at ? `Posted ${fmtDate(announcement.posted_at)}` : null])
   );
 
   const content = el("div", { class: "detail-content" });
@@ -702,6 +730,29 @@ function renderAnnouncementDetail(announcement) {
   }
 
   container.append(content);
+}
+
+/** Header for views without a due date or status (announcements, pages). */
+function simpleDetailHeader(backHref, title, courseLabel, metaParts) {
+  return el("header", { class: "detail-header" },
+    el("a", { class: "back-link", href: backHref }, "← Back"),
+    el("h1", {}, title),
+    el("div", { class: "detail-meta" }, el("span", { class: "detail-course" }, courseLabel)),
+    el("div", { class: "detail-meta-row" }, ...metaParts.filter(Boolean).map((part) => el("span", {}, part))));
+}
+
+function renderPageDetail(page) {
+  const container = document.getElementById("detail-view");
+  container.replaceChildren();
+  container.hidden = false;
+  document.getElementById("dashboard-grid").hidden = true;
+  document.getElementById("summary").hidden = true;
+  container.append(simpleDetailHeader("#/", page.title || "Untitled", page.course || "Unknown",
+    [page.updated_at ? `Updated ${fmtDate(page.updated_at)}` : null]));
+  const body = document.createElement("div");
+  sanitizeAndAppendHtml(page.body_html || "<p>This page is empty.</p>", body);
+  container.append(el("div", { class: "detail-content" },
+    el("section", { class: "detail-section" }, el("div", { class: "detail-description" }, body))));
 }
 
 function navigateToAssignment(courseId, assignmentId) {
@@ -748,13 +799,17 @@ async function loadRoute() {
     return;
   }
 
-  const match = hash.match(/^#\/(assignment|announcement)\/(\d+)\/(\d+)$/);
+  const match = hash.match(/^#\/(assignment|announcement|page)\/(\d+)\/([\w-]+)$/);
   if (!match) {
     navigateToDashboard();
     return;
   }
 
-  if (state.route.view === "dashboard") state.dashboardScroll = window.scrollY;
+  if (state.route.view === "dashboard") {
+    state.dashboardScroll = window.scrollY;
+    state.detailDepth = 0;
+  }
+  state.detailDepth = (state.detailDepth || 0) + 1;
   window.scrollTo(0, 0);
   const view = match[1];
   state.route.view = view;
@@ -791,6 +846,22 @@ async function loadRoute() {
     } catch (error) {
       showError(error);
     }
+  } else if (view === "page") {
+    const courseId = parseInt(match[2], 10);
+    state.route.courseId = courseId;
+    try {
+      const page = state.sample
+        ? { course: "SYN101", title: "Sample page", body_html: "<p>Sample page content.</p>" }
+        : await fetchJson(`/api/page/${courseId}/${encodeURIComponent(match[3])}`);
+      if (isSectionError(page)) {
+        showError(new Error(page.error));
+        return;
+      }
+      renderPageDetail(page);
+      updateStatus();
+    } catch (error) {
+      showError(error);
+    }
   } else {
     navigateToDashboard();
   }
@@ -798,6 +869,10 @@ async function loadRoute() {
 
 // Chat functionality
 async function fetchChatConfig() {
+  if (state.sample) {
+    updateChatStatus();
+    return;
+  }
   try {
     const config = await fetchJson("/api/chat/config");
     state.chat.enabled = config.enabled || false;
@@ -812,6 +887,16 @@ async function fetchChatConfig() {
 
 function updateChatStatus() {
   const statusEl = document.getElementById("chat-status");
+  const input = document.getElementById("chat-input");
+  const sendBtn = document.getElementById("chat-send");
+  const usable = state.sample || state.chat.enabled;
+  input.disabled = !usable;
+  sendBtn.disabled = !usable;
+  document.getElementById("chat-suggestions").hidden = !usable || state.chat.messages.length > 0;
+  if (state.sample) {
+    statusEl.textContent = "Sample mode · canned replies";
+    return;
+  }
   if (!state.chat.enabled) {
     statusEl.textContent = "Chat is off. Add ANTHROPIC_API_KEY or OPENROUTER_API_KEY to .env and restart.";
     return;
@@ -824,18 +909,27 @@ function updateChatStatus() {
 
 function toggleChatPanel() {
   const panel = document.getElementById("chat-panel");
-  const isOpen = panel.getAttribute("aria-hidden") === "false";
-  panel.setAttribute("aria-hidden", isOpen ? "true" : "false");
-  document.getElementById("chat-toggle").setAttribute("aria-expanded", isOpen ? "false" : "true");
-  if (!isOpen) {
-    document.getElementById("chat-input").focus();
-  }
+  if (panel.hidden || panel.getAttribute("aria-hidden") !== "false") openChatPanel();
+  else closeChatPanel();
+}
+
+function openChatPanel() {
+  const panel = document.getElementById("chat-panel");
+  panel.hidden = false;
+  // Next frame, so the slide-in transition runs from the off-screen position.
+  requestAnimationFrame(() => panel.setAttribute("aria-hidden", "false"));
+  document.getElementById("chat-toggle").setAttribute("aria-expanded", "true");
+  document.getElementById("chat-input").focus();
 }
 
 function closeChatPanel() {
   const panel = document.getElementById("chat-panel");
   panel.setAttribute("aria-hidden", "true");
   document.getElementById("chat-toggle").setAttribute("aria-expanded", "false");
+  // Hide after the slide-out so it leaves the tab order and accessibility tree.
+  setTimeout(() => {
+    if (panel.getAttribute("aria-hidden") === "true") panel.hidden = true;
+  }, 300);
 }
 
 function loadChatSession() {
@@ -983,15 +1077,62 @@ function renderInline(text) {
   return container;
 }
 
-async function sendChatMessage(message) {
-  if (state.chat.abortController) {
-    state.chat.abortController.abort();
+/**
+ * Read an SSE response from /api/chat, calling onText for each `delta`. Resolves on `done`
+ * or end of stream; rejects with the server's message on an `error` event.
+ */
+async function readChatStream(response, onText) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let eventName = "message";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() || "";
+    for (const rawLine of lines) {
+      const line = rawLine.replace(/\r$/, "");
+      if (line === "") { eventName = "message"; continue; }
+      if (line.startsWith(":")) continue; // keep-alive
+      if (line.startsWith("event:")) { eventName = line.slice(6).trim(); continue; }
+      if (!line.startsWith("data:")) continue;
+      let payload;
+      try { payload = JSON.parse(line.slice(5).trim()); } catch { continue; }
+      if (eventName === "delta" && typeof payload.text === "string") onText(payload.text);
+      else if (eventName === "error") throw new Error(payload.message || "The chat failed.");
+      else if (eventName === "done") return;
+    }
   }
-  state.chat.abortController = new AbortController();
+}
+
+/** Sample mode (?sample): stream a canned reply word by word, no server or key needed. */
+async function streamSampleReply(onText, signal) {
+  const reply = "This is a **sample reply**. In real use I'd answer from your dashboard:\n\n" +
+    "- *Problem set 6* (SYN101) is late — submit it first.\n" +
+    "- *Twined basket plan* is due in 4 days.\n\n" +
+    "Add an API key to `.env` to chat for real.";
+  for (const word of reply.split(/(\s+)/)) {
+    if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+    onText(word);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+async function sendChatMessage(message) {
+  if (!state.sample && !state.chat.enabled) {
+    updateChatStatus();
+    return;
+  }
+  if (state.chat.abortController) state.chat.abortController.abort();
+  const controller = new AbortController();
+  state.chat.abortController = controller;
 
   state.chat.messages.push({ role: "user", content: message });
   saveChatSession();
   appendChatMessage("user", message);
+  document.getElementById("chat-suggestions").hidden = true;
 
   const input = document.getElementById("chat-input");
   const sendBtn = document.getElementById("chat-send");
@@ -1000,73 +1141,67 @@ async function sendChatMessage(message) {
   sendBtn.disabled = true;
   stopBtn.hidden = false;
 
-  const assistantMsgEl = el("div", { class: "chat-message assistant" },
-    el("div", { class: "chat-bubble" }, "")
-  );
   const transcript = document.getElementById("chat-transcript");
+  const bubble = el("div", { class: "chat-bubble" }, "…");
+  const assistantMsgEl = el("div", { class: "chat-message assistant" }, bubble);
   transcript.appendChild(assistantMsgEl);
-  const bubble = assistantMsgEl.querySelector(".chat-bubble");
+  transcript.scrollTop = transcript.scrollHeight;
   let fullText = "";
+  const onText = (text) => {
+    fullText += text;
+    bubble.replaceChildren(renderMarkdown(fullText));
+    transcript.scrollTop = transcript.scrollHeight;
+  };
+  // A failed or empty turn is removed from the history, so the next message is not sent
+  // after a dangling question (the API requires alternating user/assistant turns).
+  const dropUserTurn = () => {
+    state.chat.messages.pop();
+    saveChatSession();
+  };
+  const showProblem = (text) => {
+    assistantMsgEl.classList.add("chat-message--error");
+    bubble.replaceChildren(text);
+  };
 
   try {
-    const context = buildChatContext();
-    const response = await fetch("/api/chat", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Accept": "text/event-stream",
-      },
-      body: JSON.stringify({
-        messages: state.chat.messages.slice(0, 40),
-        context,
-        days: state.days,
-        days_back: state.daysBack,
-      }),
-      signal: state.chat.abortController.signal,
-    });
-
-    if (!response.ok) {
-      throw new Error(`Chat request failed: ${response.status}`);
-    }
-
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n");
-      buffer = lines.pop() || "";
-
-      for (const line of lines) {
-        if (line.startsWith("event:")) continue;
-        if (line.startsWith("data:")) {
-          const data = line.slice(5).trim();
-          if (data === "[DONE]") continue;
-          try {
-            const parsed = JSON.parse(data);
-            if (parsed.text) {
-              fullText += parsed.text;
-              bubble.replaceChildren(renderMarkdown(fullText));
-              transcript.scrollTop = transcript.scrollHeight;
-            }
-          } catch {}
-        }
+    if (state.sample) {
+      await streamSampleReply(onText, controller.signal);
+    } else {
+      const response = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Accept": "text/event-stream" },
+        body: JSON.stringify({
+          messages: state.chat.messages.slice(-40),
+          context: buildChatContext(),
+          days: state.days,
+          days_back: state.daysBack,
+        }),
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        let detail = `HTTP ${response.status}`;
+        try { detail = (await response.json()).error || detail; } catch {}
+        throw new Error(detail);
       }
+      await readChatStream(response, onText);
     }
-
-    state.chat.messages.push({ role: "assistant", content: fullText });
-    saveChatSession();
-  } catch (error) {
-    if (error.name !== "AbortError") {
-      bubble.replaceChildren(renderMarkdown(`Error: ${error.message}`));
-      const errorMsg = `Error: ${error.message}`;
-      state.chat.messages.push({ role: "assistant", content: errorMsg });
+    if (fullText.trim()) {
+      state.chat.messages.push({ role: "assistant", content: fullText });
       saveChatSession();
+    } else {
+      dropUserTurn();
+      showProblem("No answer came back. Try again.");
+    }
+  } catch (error) {
+    if (error.name === "AbortError" && fullText.trim()) {
+      state.chat.messages.push({ role: "assistant", content: fullText });
+      saveChatSession();
+    } else {
+      dropUserTurn();
+      showProblem(error.name === "AbortError" ? "Stopped." : `Couldn't get an answer: ${error.message}`);
     }
   } finally {
+    if (state.chat.abortController === controller) state.chat.abortController = null;
     input.disabled = false;
     sendBtn.disabled = false;
     stopBtn.hidden = true;
@@ -1136,6 +1271,13 @@ function stopChat() {
 function initChat() {
   document.getElementById("chat-toggle").addEventListener("click", toggleChatPanel);
   document.getElementById("chat-close").addEventListener("click", closeChatPanel);
+  document.addEventListener("keydown", (event) => {
+    const panel = document.getElementById("chat-panel");
+    if (event.key === "Escape" && !panel.hidden) {
+      closeChatPanel();
+      document.getElementById("chat-toggle").focus();
+    }
+  });
   document.getElementById("chat-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const input = document.getElementById("chat-input");
@@ -1180,6 +1322,14 @@ function init() {
     if (Date.now() - state.lastFetch >= (secs - 1) * 1000) load();
   });
   window.addEventListener("hashchange", loadRoute);
+  document.getElementById("detail-view").addEventListener("click", (event) => {
+    const back = event.target.closest(".back-link");
+    // Only step back when this tab reached the detail view from inside the app.
+    if (back && state.detailDepth > 0 && state.data) {
+      event.preventDefault();
+      history.back();
+    }
+  });
   setInterval(updateStatus, 30000);
   initChat();
   loadRoute();

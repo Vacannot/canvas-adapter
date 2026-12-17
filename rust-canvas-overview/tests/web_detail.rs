@@ -629,12 +629,9 @@ fn sanitizer_rewrites_wrapped_file_links_and_opens_links_in_new_tab() {
     let base = "https://canvas.example.edu";
     let html = r#"<a href="https://canvas.example.edu/courses/1/files/77/download?wrap=1">PDF</a><img src="/courses/1/files/78/preview"><a href="/courses/1/pages/intro">Intro</a><a href="https://other.example/files/9">Other</a>"#;
     let out = sanitize_html(html, base);
-    assert!(out.contains(r#"href="/api/file/77""#), "{out}");
+    assert!(out.contains(r#"href="/api/file/77?inline=1""#), "{out}");
     assert!(out.contains(r#"src="/api/file/78?inline=1""#), "{out}");
-    assert!(
-        out.contains("https://canvas.example.edu/courses/1/pages/intro"),
-        "{out}"
-    );
+    assert!(out.contains(r##"href="#/page/1/intro""##), "{out}");
     assert!(out.contains("https://other.example/files/9"), "{out}");
     assert!(out.contains(r#"target="_blank""#), "{out}");
     assert!(out.contains("noopener noreferrer"), "{out}");
@@ -660,4 +657,53 @@ async fn canvas_404_returns_404() {
         }
         _ => panic!("Expected CanvasError::NotFound for 404"),
     }
+}
+
+#[test]
+fn sanitizer_routes_canvas_items_in_app() {
+    let base = "https://canvas.example.edu";
+    let html = r#"<a href="https://canvas.example.edu/courses/5/assignments/42">A</a><a href="/courses/5/discussion_topics/7?module_item_id=1">D</a><a href="https://canvas.example.edu/courses/5/assignments/syllabus">S</a>"#;
+    let out = sanitize_html(html, base);
+    assert!(out.contains(r##"href="#/assignment/5/42""##), "{out}");
+    assert!(out.contains(r##"href="#/announcement/5/7""##), "{out}");
+    // Non-numeric assignment paths stay as Canvas links.
+    assert!(
+        out.contains("https://canvas.example.edu/courses/5/assignments/syllabus"),
+        "{out}"
+    );
+}
+
+#[tokio::test]
+async fn page_detail_sanitizes_body_and_rejects_odd_slugs() {
+    let server = MockServer::start().await;
+    let config = test_config(&server);
+    let client = CanvasClient::new(&config).expect("client should build");
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(mock_course()))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/pages/lab-guide"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "title": "Lab guide", "updated_at": "2026-11-01T10:00:00Z",
+            "body": "<h2>Report</h2><script>x()</script><p>Use the template.</p>"
+        })))
+        .mount(&server)
+        .await;
+    let page = canvas_overview::web::page_detail(&client, 1, "lab-guide")
+        .await
+        .expect("page");
+    assert_eq!(page["title"], "Lab guide");
+    assert_eq!(page["course"], "SYN101");
+    let body = page["body_html"].as_str().unwrap();
+    assert!(
+        body.contains("<h2>Report</h2>") && !body.contains("script"),
+        "{body}"
+    );
+    assert!(
+        canvas_overview::web::page_detail(&client, 1, "../../users/self")
+            .await
+            .is_err()
+    );
 }

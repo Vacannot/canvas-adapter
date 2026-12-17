@@ -161,6 +161,38 @@ use the established due-item shape:
 }
 ```
 
+## Web dashboard
+
+```bash
+cargo run --release -- serve            # http://127.0.0.1:7878, opens your browser
+cargo run --release -- serve --no-open --port 8080
+```
+
+The server listens on `127.0.0.1` only. Click any late, upcoming, feedback or
+announcement item to open it in the app: description, your submission, scores,
+teacher comments, rubric, attachments and linked course pages. Files are passed
+through the local server, so nothing opens Canvas except the **Submit in
+Canvas** button. Open `http://127.0.0.1:7878/?sample` to try the UI with
+synthetic data.
+
+### Chat
+
+The **Ask** panel answers questions about your dashboard and the item you have
+open. Add one key to `.env` and restart `serve`:
+
+```bash
+ANTHROPIC_API_KEY=...        # Claude (default model claude-opus-5-5)
+# or
+OPENROUTER_API_KEY=...       # OpenRouter (default nvidia/nemotron-3-ultra-550b-a55b:free)
+CHAT_MODEL=...               # optional: override the model
+CHAT_PROVIDER=anthropic      # optional: pick when both keys are set
+```
+
+The key stays on your machine: it is sent only to the chosen provider, never to
+the browser or the logs. The chat can read your Canvas data but cannot change
+anything. With Claude Opus/Sonnet/Fable models, server-side refusal fallback
+(`fallbacks: "default"`) is enabled.
+
 ## Read-only
 
 This tool only issues `GET` requests to Canvas. It never submits, edits, or

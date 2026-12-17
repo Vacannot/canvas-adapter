@@ -13,7 +13,9 @@
 pub mod chat;
 pub(crate) mod detail;
 
-pub use crate::web::detail::{announcement_detail, assignment_detail, file_proxy, sanitize_html};
+pub use crate::web::detail::{
+    announcement_detail, assignment_detail, file_proxy, page_detail, sanitize_html,
+};
 
 use std::collections::HashMap;
 use std::net::SocketAddr;

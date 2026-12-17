@@ -38,6 +38,71 @@ pub(crate) fn router() -> Router<AppState> {
             get(announcement_detail_handler),
         )
         .route("/api/file/{file_id}", get(file_proxy_handler))
+        .route("/api/page/{course_id}/{page_url}", get(page_detail_handler))
+}
+
+/// Path parameters for a course wiki page (`page_url` is Canvas's page slug).
+#[derive(Debug, Deserialize)]
+struct PagePath {
+    course_id: i64,
+    page_url: String,
+}
+
+/// Handler for a course wiki page.
+async fn page_detail_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(params): Path<PagePath>,
+) -> Result<impl IntoResponse, (StatusCode, axum::Json<serde_json::Value>)> {
+    check_host(&headers, &state)?;
+    let value = page_detail(&state.client, params.course_id, &params.page_url)
+        .await
+        .map_err(|e| {
+            error!(%e, "page detail error");
+            canvas_failure(&e, "Page")
+        })?;
+    Ok(axum::Json(value))
+}
+
+/// A course wiki page: `{course_id, course, course_name, page_url, title, updated_at, body_html}`.
+pub async fn page_detail(
+    client: &CanvasClient,
+    course_id: i64,
+    page_url: &str,
+) -> Result<serde_json::Value, CanvasError> {
+    // Slugs are [A-Za-z0-9_-]; anything else would let the path escape the pages endpoint.
+    if page_url.is_empty()
+        || !page_url
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(CanvasError::NotFound { status: 404 });
+    }
+    let page_path = format!("/api/v1/courses/{course_id}/pages/{page_url}");
+    let course_path = format!("/api/v1/courses/{course_id}");
+    let (page, course) = tokio::join!(
+        client.get_json::<serde_json::Value>(&page_path, &[]),
+        client.get_json::<serde_json::Value>(&course_path, &[]),
+    );
+    let (page, course) = (page?, course?);
+    let course_code = course
+        .get("course_code")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let course_name = course.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    Ok(json!({
+        "course_id": course_id,
+        "course": if course_code.is_empty() { course_name } else { course_code },
+        "course_name": course_name,
+        "page_url": page_url,
+        "title": page.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+        "updated_at": page.get("updated_at"),
+        "body_html": page
+            .get("body")
+            .and_then(|v| v.as_str())
+            .map(|s| sanitize_html(s, client.base_url()))
+            .unwrap_or_default(),
+    }))
 }
 
 /// Query parameter for the file proxy.
@@ -429,11 +494,48 @@ pub fn sanitize_html(html: &str, canvas_base_url: &str) -> String {
         builder.url_relative(ammonia::UrlRelative::Deny);
     }
     let clean = builder.clean(html).to_string();
-    rewrite_canvas_file_links(&clean, canvas_base_url)
+    rewrite_canvas_item_links(
+        &rewrite_canvas_file_links(&clean, canvas_base_url),
+        canvas_base_url,
+    )
+}
+
+/// Rewrite links to Canvas assignments, discussion topics/announcements and wiki pages into
+/// in-app routes (`#/assignment/C/A`, `#/announcement/C/T`, `#/page/C/slug`), so reading
+/// course material never needs Canvas. The frontend drops `target` on `#/` links.
+fn rewrite_canvas_item_links(html: &str, canvas_base_url: &str) -> String {
+    use regex::Regex;
+
+    let Some(origin) = url::Url::parse(canvas_base_url)
+        .ok()
+        .map(|u| u.origin().ascii_serialization())
+    else {
+        return html.to_string();
+    };
+    let pattern = format!(
+        r#"href="{}/courses/(\d+)/(assignments|discussion_topics|announcements|pages)/([A-Za-z0-9_-]+)/?(?:[?#][^"]*)?""#,
+        regex::escape(&origin)
+    );
+    let Ok(re) = Regex::new(&pattern) else {
+        return html.to_string();
+    };
+    re.replace_all(html, |caps: &regex::Captures| {
+        let (course, kind, id) = (&caps[1], &caps[2], &caps[3]);
+        let numeric = id.chars().all(|c| c.is_ascii_digit());
+        match kind {
+            "assignments" if numeric => format!(r##"href="#/assignment/{course}/{id}""##),
+            "discussion_topics" | "announcements" if numeric => {
+                format!(r##"href="#/announcement/{course}/{id}""##)
+            }
+            "pages" => format!(r##"href="#/page/{course}/{id}""##),
+            _ => caps[0].to_string(),
+        }
+    })
+    .to_string()
 }
 
 /// Rewrite `href`/`src` values that point at a Canvas file (`/courses/N/files/M[/...]` or
-/// `/files/M[/...]` on the Canvas host) to `/api/file/M` (`?inline=1` for `src`).
+/// `/files/M[/...]` on the Canvas host) to `/api/file/M?inline=1`.
 fn rewrite_canvas_file_links(html: &str, canvas_base_url: &str) -> String {
     use regex::Regex;
 
@@ -451,10 +553,11 @@ fn rewrite_canvas_file_links(html: &str, canvas_base_url: &str) -> String {
         return html.to_string();
     };
     re.replace_all(html, |caps: &regex::Captures| {
+        // Always ask for inline display; `file_proxy` only honours it for PDFs and raster
+        // images and downloads everything else.
         let attr = &caps[1];
         let file_id = &caps[2];
-        let inline = if attr == "src" { "?inline=1" } else { "" };
-        format!(r#"{attr}="/api/file/{file_id}{inline}""#)
+        format!(r#"{attr}="/api/file/{file_id}?inline=1""#)
     })
     .to_string()
 }

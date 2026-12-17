@@ -876,6 +876,11 @@ details.ann[open] > summary::before {
   border-bottom-left-radius: 0.25rem;
 }
 
+.chat-message--error .chat-bubble {
+  background: var(--danger-bg);
+  color: var(--danger-text);
+}
+
 .chat-bubble p {
   margin: 0.5rem 0;
 }
