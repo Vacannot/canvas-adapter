@@ -1,1 +1,97 @@
-{}
+{
+  "course_id": 101,
+  "course": "SYN101",
+  "course_name": "Synthetic Algebra",
+  "assignment_id": 9000,
+  "name": "Problem set 6",
+  "status": "graded",
+  "due_at": "2026-12-10T23:59:00Z",
+  "unlock_at": "2026-12-01T00:00:00Z",
+  "lock_at": "2026-12-15T23:59:00Z",
+  "points_possible": 12.0,
+  "grading_type": "points",
+  "submission_types": ["online_upload"],
+  "allowed_extensions": ["pdf", "tex"],
+  "allowed_attempts": -1,
+  "description_html": "<p>Solve the following problems from Chapter 4. Show all work clearly.</p><ol><li>Find the eigenvalues of the matrix <code>A = [[2, 1], [1, 2]]</code>.</li><li>Prove that if <code>λ</code> is an eigenvalue of <code>A</code>, then <code>λ²</code> is an eigenvalue of <code>A²</code>.</li><li>Diagonalize <code>A</code> and compute <code>A¹⁰</code>.</li></ol><p>Submit your solutions as a single PDF.</p>",
+  "submit_url": "https://example.com/courses/101/assignments/9000",
+  "submission": {
+    "workflow_state": "graded",
+    "submitted_at": "2026-12-09T22:30:00Z",
+    "graded_at": "2026-12-12T14:15:00Z",
+    "late": false,
+    "missing": false,
+    "excused": false,
+    "score": 9.0,
+    "grade": "9",
+    "attempt": 1,
+    "comments": [
+      {
+        "author": "Prof. Example",
+        "created_at": "2026-12-12T14:20:00Z",
+        "comment": "Good work on problem 1 and 3. Problem 2 needs a more rigorous proof — you assumed what you were trying to prove in the second step. See me in office hours if you'd like to discuss."
+      },
+      {
+        "author": "TA Assistant",
+        "created_at": "2026-12-13T09:00:00Z",
+        "comment": "The diagonalization in problem 3 is correct. Nice job showing the eigenvector matrix explicitly."
+      }
+    ],
+    "attachments": [
+      {
+        "id": 5,
+        "display_name": "ps6_solution.pdf",
+        "size": 245760,
+        "content_type": "application/pdf",
+        "url": "/api/file/5"
+      }
+    ]
+  },
+  "rubric": [
+    {
+      "id": "_123",
+      "description": "Problem 1: Eigenvalues",
+      "long_description": "Correctly compute both eigenvalues with clear steps",
+      "points": 4.0,
+      "ratings": [
+        { "description": "Both eigenvalues correct with work shown", "points": 4.0 },
+        { "description": "One eigenvalue correct", "points": 2.0 },
+        { "description": "Incorrect or missing", "points": 0.0 }
+      ],
+      "assessment": { "points": 4.0, "comments": "Perfect" }
+    },
+    {
+      "id": "_124",
+      "description": "Problem 2: Proof",
+      "long_description": "Valid proof that λ² is eigenvalue of A²",
+      "points": 4.0,
+      "ratings": [
+        { "description": "Rigorous proof with all steps", "points": 4.0 },
+        { "description": "Minor logical gaps", "points": 2.0 },
+        { "description": "Circular reasoning or missing", "points": 0.0 }
+      ],
+      "assessment": { "points": 1.0, "comments": "Circular reasoning in step 2" }
+    },
+    {
+      "id": "_125",
+      "description": "Problem 3: Diagonalization and A¹⁰",
+      "long_description": "Correctly diagonalize and compute the power",
+      "points": 4.0,
+      "ratings": [
+        { "description": "Fully correct with P, D, and A¹⁰ shown", "points": 4.0 },
+        { "description": "Minor arithmetic errors", "points": 2.0 },
+        { "description": "Incomplete or incorrect", "points": 0.0 }
+      ],
+      "assessment": { "points": 4.0, "comments": "Excellent" }
+    }
+  ],
+  "attachments": [
+    {
+      "id": 4,
+      "display_name": "problem_set_6.pdf",
+      "size": 102400,
+      "content_type": "application/pdf",
+      "url": "/api/file/4"
+    }
+  ]
+}

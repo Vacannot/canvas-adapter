@@ -32,6 +32,7 @@
         </fieldset>
       </form>
       <button id="refresh" type="button" class="btn">Refresh</button>
+      <button id="chat-toggle" type="button" class="btn btn-quiet" aria-expanded="false" aria-controls="chat-panel">Ask</button>
     </div>
   </header>
   <div id="banner" class="banner" role="alert" hidden>
@@ -40,7 +41,7 @@
   </div>
   <main id="main" class="main" aria-busy="true">
     <ul id="summary" class="summary" aria-label="Counts at a glance"></ul>
-    <div class="grid">
+    <div class="grid" id="dashboard-grid">
       <article class="card card-late" id="card-late">
         <h2>Late / missing</h2>
         <div class="card-body" id="body-late"><p class="card-msg">Loading…</p></div>
@@ -66,7 +67,25 @@
         <div class="card-body" id="body-schedule"><p class="card-msg">Loading…</p></div>
       </article>
     </div>
+    <section id="detail-view" class="detail-view" hidden aria-live="polite"></section>
   </main>
+  <aside id="chat-panel" class="chat-panel" role="complementary" aria-label="Chat assistant" hidden>
+    <div class="chat-header">
+      <h2>Chat</h2>
+      <div class="chat-status" id="chat-status"></div>
+      <button id="chat-close" type="button" class="btn btn-quiet" aria-label="Close chat">✕</button>
+    </div>
+    <div class="chat-transcript" id="chat-transcript" role="log" aria-live="polite"></div>
+    <form id="chat-form" class="chat-form">
+      <textarea id="chat-input" placeholder="Ask about your courses, assignments, or announcements…" rows="1" aria-label="Message"></textarea>
+      <div class="chat-form-footer">
+        <button id="chat-stop" type="button" class="btn btn-quiet" hidden aria-label="Stop">Stop</button>
+        <button id="chat-new" type="button" class="btn btn-quiet">New chat</button>
+        <button id="chat-send" type="submit" class="btn">Send</button>
+      </div>
+    </form>
+    <div id="chat-suggestions" class="chat-suggestions" hidden></div>
+  </aside>
   <noscript><p class="banner" role="alert">This dashboard needs JavaScript enabled.</p></noscript>
 </body>
 </html>

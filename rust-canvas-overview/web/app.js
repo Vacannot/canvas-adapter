@@ -12,6 +12,15 @@ const state = {
   inFlight: false,
   timer: 0,
   lang: navigator.language || "en",
+  route: { view: "dashboard" },
+  chat: {
+    enabled: false,
+    provider: null,
+    model: null,
+    messages: [],
+    abortController: null,
+    sessionKey: "canvas-chat-session",
+  },
 };
 
 const CARDS = [
@@ -58,7 +67,6 @@ function isSectionError(value) {
 }
 
 function num(value, fallback) {
-  // Number(null) and Number("") are 0, which would turn "no score yet" into "0%".
   if (value === null || value === undefined || value === "") return fallback;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
@@ -127,9 +135,15 @@ function cardMsg(body, text, modifier) {
   body.append(el("p", { class: modifier ? `card-msg card-msg--${modifier}` : "card-msg" }, text));
 }
 
-function assignmentItem(item, badgeClass, badgeText) {
+function assignmentItem(item, badgeClass, badgeText, linkHandler) {
   const badge = badgeText ? el("span", { class: `badge ${badgeClass}` }, badgeText) : null;
   const link = el("a", { class: "item-title", href: item.html_url, target: "_blank", rel: "noopener noreferrer" }, item.assignment || "Untitled");
+  if (linkHandler) {
+    link.addEventListener("click", (e) => {
+      e.preventDefault();
+      linkHandler(item);
+    });
+  }
   const meta = [];
   if (item.course) meta.push(item.course);
   const due = fmtDate(item.due_at);
@@ -140,7 +154,7 @@ function assignmentItem(item, badgeClass, badgeText) {
   return el("li", { class: "item" }, badge, link, el("span", { class: "item-meta" }, meta.join(" · ")));
 }
 
-function renderAssignmentList(body, items, badgeFn, emptyText) {
+function renderAssignmentList(body, items, badgeFn, emptyText, linkHandler) {
   if (!Array.isArray(items) || items.length === 0) {
     cardMsg(body, emptyText, "empty");
     return;
@@ -148,13 +162,13 @@ function renderAssignmentList(body, items, badgeFn, emptyText) {
   const list = el("ul", { class: "item-list" });
   for (const item of items) {
     const [badgeClass, badgeText] = badgeFn(item);
-    list.append(assignmentItem(item, badgeClass, badgeText));
+    list.append(assignmentItem(item, badgeClass, badgeText, linkHandler));
   }
   body.append(list);
 }
 
 function renderLate(body, section) {
-  renderAssignmentList(body, section, () => ["badge-late", "Late"], "Nothing late — nice work!");
+  renderAssignmentList(body, section, () => ["badge-late", "Late"], "Nothing late — nice work!", (item) => navigateToAssignment(item.course_id, item.assignment_id));
 }
 
 function renderUpcoming(body, section) {
@@ -167,7 +181,7 @@ function renderUpcoming(body, section) {
     }
     const rel = relTime(item.due_at);
     return rel ? ["badge-due", `Due ${rel}`] : ["badge-due", "No due date"];
-  }, "Nothing due in the next few days.");
+  }, "Nothing due in the next few days.", (item) => navigateToAssignment(item.course_id, item.assignment_id));
 }
 
 function renderAnnouncements(body, news) {
@@ -182,12 +196,18 @@ function renderAnnouncements(body, news) {
     if (url) {
       content.push(el("a", { class: "item-title", href: url, target: "_blank", rel: "noopener noreferrer" }, "Open in Canvas"));
     }
-    body.append(el("details", { class: "ann" },
+    const detailsEl = el("details", { class: "ann" },
       el("summary", {},
         el("span", { class: "ann-date" }, fmtDay(item.posted_at) || "—"),
         el("span", { class: "ann-course" }, item.course || ""),
         el("span", { class: "ann-title" }, item.title || "Untitled")),
-      el("div", { class: "ann-body" }, content)));
+      el("div", { class: "ann-body" }, content));
+    detailsEl.querySelector("summary").addEventListener("click", (e) => {
+      if (!detailsEl.open) {
+        navigateToAnnouncement(item.course_id, item.id);
+      }
+    });
+    body.append(detailsEl);
   }
 }
 
@@ -226,7 +246,6 @@ function renderFeedback(body, section) {
     const score = num(row.score, null);
     const points = num(row.points_possible, null);
     if (score !== null) parts.push(points !== null ? `${score} / ${points}` : String(score));
-    // Skip the grade when it only repeats the score (e.g. "1 / 1 · 1"); keep "A", "complete", etc.
     if (row.grade && (score === null || num(row.grade, null) !== score)) parts.push(String(row.grade));
     if (row.graded_at) parts.push(`graded ${relTime(row.graded_at)}`);
     const comments = num(row.comment_count, 0);
@@ -324,7 +343,7 @@ function updateStatus() {
   node.textContent = `Updated ${sinceFetch(state.lastFetch)}`;
 }
 
-function render() {
+function renderDashboard() {
   renderSummary();
   for (const card of CARDS) {
     const root = document.getElementById(`card-${card.id}`);
@@ -422,14 +441,13 @@ async function load({ fresh = false } = {}) {
     const url = state.sample
       ? "/assets/sample-dashboard.json"
       : `/api/dashboard?days=${state.days}&days_back=${state.daysBack}` +
-        // Looking back further than the late-list cutoff should also reveal older late work.
         `&late_since=${Math.max(state.lateSince, state.daysBack)}${fresh ? "&fresh=1" : ""}`;
     const data = await fetchJson(url);
     if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("invalid dashboard payload");
     state.data = data;
     state.lastFetch = Date.now();
     hideBanner();
-    render();
+    renderDashboard();
   } catch (error) {
     showError(error);
   } finally {
@@ -438,6 +456,697 @@ async function load({ fresh = false } = {}) {
     document.getElementById("main").setAttribute("aria-busy", state.data ? "false" : "true");
     updateStatus();
   }
+}
+
+function getStatusClass(status) {
+  switch (status) {
+    case "late": return "detail-status-late";
+    case "missing": return "detail-status-missing";
+    case "submitted": return "detail-status-submitted";
+    case "graded": return "detail-status-graded";
+    case "excused": return "detail-status-excused";
+    case "upcoming": return "detail-status-upcoming";
+    case "no_due_date": return "detail-status-no_due_date";
+    default: return "";
+  }
+}
+
+function getStatusLabel(status) {
+  const labels = {
+    late: "Late",
+    missing: "Missing",
+    submitted: "Submitted",
+    graded: "Graded",
+    excused: "Excused",
+    upcoming: "Upcoming",
+    no_due_date: "No due date",
+  };
+  return labels[status] || status;
+}
+
+function sanitizeAndAppendHtml(html, container) {
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  container.appendChild(template.content);
+}
+
+function createDetailHeader(backHref, title, courseLabel, status, dueAt, unlockAt, lockAt, pointsPossible, gradingType) {
+  const header = el("header", { class: "detail-header" },
+    el("a", { class: "back-link", href: backHref }, "← Back"),
+    el("h1", {}, title),
+    el("div", { class: "detail-meta" },
+      el("span", { class: "detail-course" }, courseLabel),
+      el("span", { class: `detail-status ${getStatusClass(status)}` }, getStatusLabel(status))),
+    el("div", { class: "detail-meta-row" },
+      dueAt ? el("span", {}, el("span", {}, "Due"), " ", fmtDate(dueAt) || "—") : null,
+      unlockAt ? el("span", {}, el("span", {}, "Unlocks"), " ", fmtDate(unlockAt)) : null,
+      lockAt ? el("span", {}, el("span", {}, "Locks"), " ", fmtDate(lockAt)) : null,
+      pointsPossible !== null && pointsPossible !== undefined ? el("span", {}, el("span", {}, "Points"), " ", `${pointsPossible} pts`) : null,
+      gradingType ? el("span", {}, el("span", {}, "Grading"), " ", gradingType) : null
+    )
+  );
+  return header;
+}
+
+function createSubmissionCard(submission) {
+  const fields = [
+    { label: "State", value: submission.workflow_state || "—" },
+    { label: "Submitted", value: submission.submitted_at ? fmtDate(submission.submitted_at) : "—" },
+    { label: "Graded", value: submission.graded_at ? fmtDate(submission.graded_at) : "—" },
+    { label: "Score", value: submission.score !== null && submission.score !== undefined ? `${submission.score} / ${submission.points_possible || "—"}` : "—" },
+    { label: "Grade", value: submission.grade || "—" },
+    { label: "Attempt", value: submission.attempt !== null && submission.attempt !== undefined ? submission.attempt : "—" },
+    { label: "Late", value: submission.late ? "Yes" : "No" },
+    { label: "Missing", value: submission.missing ? "Yes" : "No" },
+    { label: "Excused", value: submission.excused ? "Yes" : "No" },
+  ].filter(f => f.value !== "—");
+
+  const fieldEls = fields.map(f => el("div", { class: "submission-field" },
+    el("label", {}, f.label),
+    el("span", {}, f.value)
+  ));
+
+  const comments = submission.comments || [];
+  const commentEls = comments.map(c => el("div", { class: "comment" },
+    el("div", { class: "comment-header" },
+      el("span", { class: "comment-author" }, c.author || "Unknown"),
+      el("span", { class: "comment-time" }, c.created_at ? fmtDate(c.created_at) : "")
+    ),
+    el("div", { class: "comment-text" }, c.comment || "")
+  ));
+
+  const attachments = submission.attachments || [];
+  const attachmentEls = attachments.map(a => el("div", { class: "attachment" },
+    el("span", { class: "attachment-icon" }, "📎"),
+    el("div", { class: "attachment-info" },
+      el("span", { class: "attachment-name" }, a.display_name || "Unnamed file"),
+      el("span", { class: "attachment-meta" }, a.size ? `${(a.size / 1024).toFixed(1)} KB` : "", a.content_type ? ` · ${a.content_type}` : "")
+    ),
+    el("a", { class: "attachment-link", href: a.url, target: "_blank", rel: "noopener noreferrer" }, "Open")
+  ));
+
+  return el("section", { class: "detail-section" },
+    el("h2", {}, "Your submission"),
+    el("div", { class: "detail-submission" },
+      el("div", { class: "submission-fields" }, ...fieldEls),
+      comments.length > 0 ? el("div", { class: "submission-comments" },
+        el("h3", { class: "card-sub" }, "Comments"),
+        ...commentEls
+      ) : null,
+      attachments.length > 0 ? el("div", { class: "attachments-list" },
+        el("h3", { class: "card-sub" }, "Attachments"),
+        ...attachmentEls
+      ) : null
+    )
+  );
+}
+
+function createRubricTable(rubric) {
+  if (!rubric || rubric.length === 0) return null;
+
+  const rows = rubric.map(r => {
+    const ratings = (r.ratings || []).map(rt => {
+      const isAwarded = r.assessment && rt.points === r.assessment.points;
+      return el("span", { class: `rubric-rating${isAwarded ? " awarded" : ""}` }, `${rt.description} (${rt.points} pts)`);
+    });
+
+    return el("tr", {},
+      el("td", {},
+        el("div", { class: "rubric-criterion" }, r.description || "Criterion"),
+        r.long_description ? el("div", { class: "rubric-assessment" }, r.long_description) : null
+      ),
+      el("td", { class: "rubric-ratings" }, ...ratings),
+      el("td", {}, r.points !== null && r.points !== undefined ? `${r.points} pts` : "—"),
+      el("td", {}, r.assessment ? el("div", {}, "Awarded: ", r.assessment.points, " pts", r.assessment.comments ? el("div", { class: "rubric-assessment" }, r.assessment.comments) : null) : "Not assessed")
+    );
+  });
+
+  return el("section", { class: "detail-section" },
+    el("h2", {}, "Rubric"),
+    el("table", { class: "tbl rubric-table" },
+      el("thead", {}, el("tr", {},
+        el("th", { scope: "col" }, "Criterion"),
+        el("th", { scope: "col" }, "Ratings"),
+        el("th", { scope: "col" }, "Points"),
+        el("th", { scope: "col" }, "Assessment")
+      )),
+      el("tbody", {}, ...rows)
+    )
+  );
+}
+
+function createAttachmentsList(attachments) {
+  if (!attachments || attachments.length === 0) return null;
+
+  const items = attachments.map(a => el("div", { class: "attachment" },
+    el("span", { class: "attachment-icon" }, "📎"),
+    el("div", { class: "attachment-info" },
+      el("span", { class: "attachment-name" }, a.display_name || "Unnamed file"),
+      el("span", { class: "attachment-meta" }, a.size ? `${(a.size / 1024).toFixed(1)} KB` : "", a.content_type ? ` · ${a.content_type}` : "")
+    ),
+    el("a", { class: "attachment-link", href: a.url, target: "_blank", rel: "noopener noreferrer" }, "Open")
+  ));
+
+  return el("section", { class: "detail-section" },
+    el("h2", {}, "Attachments"),
+    el("div", { class: "attachments-list" }, ...items)
+  );
+}
+
+function renderAssignmentDetail(assignment) {
+  const container = document.getElementById("detail-view");
+  container.replaceChildren();
+  container.hidden = false;
+  document.getElementById("dashboard-grid").hidden = true;
+  document.getElementById("summary").hidden = true;
+
+  const courseLabel = assignment.course || "Unknown";
+  const backHref = "#/";
+
+  container.append(
+    createDetailHeader(backHref, assignment.name || "Untitled", courseLabel, assignment.status, assignment.due_at, assignment.unlock_at, assignment.lock_at, assignment.points_possible, assignment.grading_type)
+  );
+
+  const content = el("div", { class: "detail-content" });
+
+  if (assignment.description_html) {
+    content.append(el("section", { class: "detail-section" },
+      el("h2", {}, "Description"),
+      el("div", { class: "detail-description" }, (() => {
+        const div = document.createElement("div");
+        sanitizeAndAppendHtml(assignment.description_html, div);
+        return div;
+      })())
+    ));
+  }
+
+  content.append(el("section", { class: "detail-section" },
+    el("h2", {}, "Submission details"),
+    el("div", { class: "detail-meta-row" },
+      el("span", {}, el("span", {}, "Types"), " ", (assignment.submission_types || []).join(", ") || "—"),
+      el("span", {}, el("span", {}, "Extensions"), " ", (assignment.allowed_extensions || []).join(", ") || "Any"),
+      el("span", {}, el("span", {}, "Attempts"), " ", assignment.allowed_attempts > 0 ? assignment.allowed_attempts : "Unlimited")
+    ),
+    assignment.submit_url ? el("div", { style: "margin-top: 1rem;" },
+      el("a", { class: "btn btn-submit", href: assignment.submit_url, target: "_blank", rel: "noopener noreferrer" }, "Submit in Canvas")
+    ) : null
+  ));
+
+  if (assignment.submission) {
+    content.append(createSubmissionCard(assignment.submission));
+  } else {
+    content.append(el("section", { class: "detail-section" },
+      el("h2", {}, "Your submission"),
+      el("p", { class: "card-msg" }, "No submission yet.")
+    ));
+  }
+
+  if (assignment.rubric && assignment.rubric.length > 0) {
+    content.append(createRubricTable(assignment.rubric));
+  }
+
+  if (assignment.attachments && assignment.attachments.length > 0) {
+    content.append(createAttachmentsList(assignment.attachments));
+  }
+
+  container.append(content);
+}
+
+function renderAnnouncementDetail(announcement) {
+  const container = document.getElementById("detail-view");
+  container.replaceChildren();
+  container.hidden = false;
+  document.getElementById("dashboard-grid").hidden = true;
+  document.getElementById("summary").hidden = true;
+
+  const courseLabel = announcement.course || "Unknown";
+  const backHref = "#/";
+
+  container.append(
+    createDetailHeader(backHref, announcement.title || "Untitled", courseLabel, "upcoming", announcement.posted_at, null, null, null, null)
+  );
+
+  const content = el("div", { class: "detail-content" });
+
+  content.append(el("section", { class: "detail-section" },
+    el("h2", {}, "Message"),
+    el("div", { class: "detail-description" }, (() => {
+      const div = document.createElement("div");
+      sanitizeAndAppendHtml(announcement.message_html, div);
+      return div;
+    })())
+  ));
+
+  if (announcement.attachments && announcement.attachments.length > 0) {
+    content.append(createAttachmentsList(announcement.attachments));
+  }
+
+  container.append(content);
+}
+
+function navigateToAssignment(courseId, assignmentId) {
+  window.location.hash = `#/assignment/${courseId}/${assignmentId}`;
+}
+
+function navigateToAnnouncement(courseId, announcementId) {
+  window.location.hash = `#/announcement/${courseId}/${announcementId}`;
+}
+
+function navigateToDashboard() {
+  window.location.hash = "#/";
+}
+
+async function fetchAssignmentDetail(courseId, assignmentId) {
+  const url = state.sample
+    ? "/assets/sample-assignment.json"
+    : `/api/assignment/${courseId}/${assignmentId}`;
+  return fetchJson(url);
+}
+
+async function fetchAnnouncementDetail(courseId, announcementId) {
+  const url = state.sample
+    ? "/assets/sample-announcement.json"
+    : `/api/announcement/${courseId}/${announcementId}`;
+  return fetchJson(url);
+}
+
+async function loadRoute() {
+  const hash = window.location.hash || "#/";
+  const match = hash.match(/^#\/(\w+)(?:\/(\d+)\/(\d+))?/);
+  if (!match) {
+    navigateToDashboard();
+    return;
+  }
+
+  const view = match[1];
+  state.route.view = view;
+
+  if (view === "dashboard") {
+    document.getElementById("detail-view").hidden = true;
+    document.getElementById("dashboard-grid").hidden = false;
+    document.getElementById("summary").hidden = false;
+    await load();
+  } else if (view === "assignment" && match[2] && match[3]) {
+    const courseId = parseInt(match[2], 10);
+    const assignmentId = parseInt(match[3], 10);
+    state.route.courseId = courseId;
+    state.route.assignmentId = assignmentId;
+    try {
+      const assignment = await fetchAssignmentDetail(courseId, assignmentId);
+      if (isSectionError(assignment)) {
+        showError(new Error(assignment.error));
+        return;
+      }
+      renderAssignmentDetail(assignment);
+      updateStatus();
+    } catch (error) {
+      showError(error);
+    }
+  } else if (view === "announcement" && match[2] && match[3]) {
+    const courseId = parseInt(match[2], 10);
+    const announcementId = parseInt(match[3], 10);
+    state.route.courseId = courseId;
+    state.route.announcementId = announcementId;
+    try {
+      const announcement = await fetchAnnouncementDetail(courseId, announcementId);
+      if (isSectionError(announcement)) {
+        showError(new Error(announcement.error));
+        return;
+      }
+      renderAnnouncementDetail(announcement);
+      updateStatus();
+    } catch (error) {
+      showError(error);
+    }
+  } else {
+    navigateToDashboard();
+  }
+}
+
+// Chat functionality
+async function fetchChatConfig() {
+  try {
+    const config = await fetchJson("/api/chat/config");
+    state.chat.enabled = config.enabled || false;
+    state.chat.provider = config.provider || null;
+    state.chat.model = config.model || null;
+    updateChatStatus();
+  } catch (error) {
+    state.chat.enabled = false;
+    updateChatStatus();
+  }
+}
+
+function updateChatStatus() {
+  const statusEl = document.getElementById("chat-status");
+  if (!state.chat.enabled) {
+    statusEl.textContent = "Chat is off. Add ANTHROPIC_API_KEY or OPENROUTER_API_KEY to .env and restart.";
+    return;
+  }
+  const parts = [];
+  if (state.chat.provider) parts.push(state.chat.provider);
+  if (state.chat.model) parts.push(state.chat.model);
+  statusEl.textContent = parts.join(" · ") || "Ready";
+}
+
+function toggleChatPanel() {
+  const panel = document.getElementById("chat-panel");
+  const isOpen = panel.getAttribute("aria-hidden") === "false";
+  panel.setAttribute("aria-hidden", isOpen ? "true" : "false");
+  document.getElementById("chat-toggle").setAttribute("aria-expanded", isOpen ? "false" : "true");
+  if (!isOpen) {
+    document.getElementById("chat-input").focus();
+  }
+}
+
+function closeChatPanel() {
+  const panel = document.getElementById("chat-panel");
+  panel.setAttribute("aria-hidden", "true");
+  document.getElementById("chat-toggle").setAttribute("aria-expanded", "false");
+}
+
+function loadChatSession() {
+  try {
+    const stored = sessionStorage.getItem(state.chat.sessionKey);
+    if (stored) {
+      state.chat.messages = JSON.parse(stored);
+      renderChatTranscript();
+    }
+  } catch {}
+}
+
+function saveChatSession() {
+  try {
+    sessionStorage.setItem(state.chat.sessionKey, JSON.stringify(state.chat.messages));
+  } catch {}
+}
+
+function renderChatTranscript() {
+  const transcript = document.getElementById("chat-transcript");
+  transcript.replaceChildren();
+  for (const msg of state.chat.messages) {
+    appendChatMessage(msg.role, msg.content);
+  }
+  transcript.scrollTop = transcript.scrollHeight;
+}
+
+function appendChatMessage(role, content) {
+  const transcript = document.getElementById("chat-transcript");
+  const messageEl = el("div", { class: `chat-message ${role}` },
+    el("div", { class: "chat-bubble" }, renderMarkdown(content))
+  );
+  transcript.appendChild(messageEl);
+  transcript.scrollTop = transcript.scrollHeight;
+}
+
+function renderMarkdown(text) {
+  const container = document.createElement("div");
+  const lines = text.split("\n");
+  let inCodeBlock = false;
+  let codeBlockLang = "";
+  let codeBuffer = [];
+  let inList = false;
+  let listType = null;
+
+  const flushCodeBlock = () => {
+    if (codeBuffer.length > 0) {
+      const pre = el("pre", {}, el("code", { class: codeBlockLang ? `language-${codeBlockLang}` : "" }, codeBuffer.join("\n")));
+      container.appendChild(pre);
+      codeBuffer = [];
+      inCodeBlock = false;
+      codeBlockLang = "";
+    }
+  };
+
+  const flushList = () => {
+    inList = false;
+    listType = null;
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i];
+
+    if (line.startsWith("```")) {
+      if (inCodeBlock) {
+        flushCodeBlock();
+      } else {
+        inCodeBlock = true;
+        codeBlockLang = line.slice(3).trim();
+      }
+      continue;
+    }
+
+    if (inCodeBlock) {
+      codeBuffer.push(line);
+      continue;
+    }
+
+    if (line.startsWith("---")) {
+      container.appendChild(el("hr", {}));
+      continue;
+    }
+
+    const headingMatch = line.match(/^(#{1,6})\s+(.*)/);
+    if (headingMatch) {
+      flushList();
+      const level = Math.min(headingMatch[1].length, 6);
+      container.appendChild(el(`h${level}`, {}, headingMatch[2]));
+      continue;
+    }
+
+    const bulletMatch = line.match(/^([-*]|\d+\.)\s+(.*)/);
+    if (bulletMatch) {
+      if (!inList) {
+        inList = true;
+        listType = /^\d+\./.test(bulletMatch[1]) ? "ol" : "ul";
+      }
+      const listEl = container.lastElementChild && container.lastElementChild.tagName.toLowerCase() === listType
+        ? container.lastElementChild
+        : container.appendChild(el(listType, {}));
+      listEl.appendChild(el("li", {}, renderInline(bulletMatch[2])));
+      continue;
+    } else if (inList && !line.trim()) {
+      flushList();
+      continue;
+    } else if (inList) {
+      flushList();
+    }
+
+    if (!line.trim()) {
+      continue;
+    }
+
+    const p = el("p", {}, renderInline(line));
+    container.appendChild(p);
+  }
+
+  flushCodeBlock();
+  flushList();
+  return container;
+}
+
+function renderInline(text) {
+  const container = document.createDocumentFragment();
+  const parts = text.split(/(\*\*.*?\*\*|\*.*?\*|`.*?`|\[.*?\]\(https?:\/\/[^)]+\))/);
+  for (const part of parts) {
+    if (!part) continue;
+    if (part.startsWith("**") && part.endsWith("**")) {
+      container.appendChild(el("strong", {}, part.slice(2, -2)));
+    } else if (part.startsWith("*") && part.endsWith("*")) {
+      container.appendChild(el("em", {}, part.slice(1, -1)));
+    } else if (part.startsWith("`") && part.endsWith("`")) {
+      container.appendChild(el("code", {}, part.slice(1, -1)));
+    } else if (part.startsWith("[") && part.endsWith(")")) {
+      const match = part.match(/^\[(.*?)\]\((https?:\/\/[^)]+)\)$/);
+      if (match) {
+        container.appendChild(el("a", { href: match[2], target: "_blank", rel: "noopener noreferrer" }, match[1]));
+      } else {
+        container.appendChild(document.createTextNode(part));
+      }
+    } else {
+      container.appendChild(document.createTextNode(part));
+    }
+  }
+  return container;
+}
+
+async function sendChatMessage(message) {
+  if (state.chat.abortController) {
+    state.chat.abortController.abort();
+  }
+  state.chat.abortController = new AbortController();
+
+  state.chat.messages.push({ role: "user", content: message });
+  saveChatSession();
+  appendChatMessage("user", message);
+
+  const input = document.getElementById("chat-input");
+  const sendBtn = document.getElementById("chat-send");
+  const stopBtn = document.getElementById("chat-stop");
+  input.disabled = true;
+  sendBtn.disabled = true;
+  stopBtn.hidden = false;
+
+  const assistantMsgEl = el("div", { class: "chat-message assistant" },
+    el("div", { class: "chat-bubble" }, "")
+  );
+  const transcript = document.getElementById("chat-transcript");
+  transcript.appendChild(assistantMsgEl);
+  const bubble = assistantMsgEl.querySelector(".chat-bubble");
+  let fullText = "";
+
+  try {
+    const context = buildChatContext();
+    const response = await fetch("/api/chat", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Accept": "text/event-stream",
+      },
+      body: JSON.stringify({
+        messages: state.chat.messages.slice(0, 40),
+        context,
+        days: state.days,
+        days_back: state.daysBack,
+      }),
+      signal: state.chat.abortController.signal,
+    });
+
+    if (!response.ok) {
+      throw new Error(`Chat request failed: ${response.status}`);
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() || "";
+
+      for (const line of lines) {
+        if (line.startsWith("event:")) continue;
+        if (line.startsWith("data:")) {
+          const data = line.slice(5).trim();
+          if (data === "[DONE]") continue;
+          try {
+            const parsed = JSON.parse(data);
+            if (parsed.text) {
+              fullText += parsed.text;
+              bubble.replaceChildren(renderMarkdown(fullText));
+              transcript.scrollTop = transcript.scrollHeight;
+            }
+          } catch {}
+        }
+      }
+    }
+
+    state.chat.messages.push({ role: "assistant", content: fullText });
+    saveChatSession();
+  } catch (error) {
+    if (error.name !== "AbortError") {
+      bubble.replaceChildren(renderMarkdown(`Error: ${error.message}`));
+      const errorMsg = `Error: ${error.message}`;
+      state.chat.messages.push({ role: "assistant", content: errorMsg });
+      saveChatSession();
+    }
+  } finally {
+    input.disabled = false;
+    sendBtn.disabled = false;
+    stopBtn.hidden = true;
+    input.focus();
+  }
+}
+
+function buildChatContext() {
+  const view = state.route.view;
+  if (view === "dashboard") {
+    return { view: "dashboard" };
+  } else if (view === "assignment") {
+    return { view: "assignment", course_id: state.route.courseId, id: state.route.assignmentId };
+  } else if (view === "announcement") {
+    return { view: "announcement", course_id: state.route.courseId, id: state.route.announcementId };
+  }
+  return { view: "dashboard" };
+}
+
+function showChatSuggestions() {
+  const suggestions = document.getElementById("chat-suggestions");
+  suggestions.replaceChildren();
+  if (state.chat.messages.length > 0) {
+    suggestions.hidden = true;
+    return;
+  }
+
+  const basePrompts = [
+    "What's most urgent?",
+    "What's due this week?",
+    "Summarize my grades",
+  ];
+  const detailPrompts = state.route.view === "assignment" ? [
+    "Summarize this assignment",
+    "Explain the rubric",
+  ] : state.route.view === "announcement" ? [
+    "Summarize this announcement",
+  ] : [];
+
+  const prompts = [...basePrompts, ...detailPrompts];
+  for (const prompt of prompts) {
+    suggestions.appendChild(el("button", { class: "chat-suggestion", type: "button" }, prompt));
+  }
+  suggestions.hidden = false;
+
+  suggestions.querySelectorAll(".chat-suggestion").forEach(btn => {
+    btn.addEventListener("click", () => {
+      document.getElementById("chat-input").value = btn.textContent;
+      document.getElementById("chat-form").dispatchEvent(new Event("submit"));
+    });
+  });
+}
+
+function newChat() {
+  state.chat.messages = [];
+  saveChatSession();
+  renderChatTranscript();
+  showChatSuggestions();
+}
+
+function stopChat() {
+  if (state.chat.abortController) {
+    state.chat.abortController.abort();
+  }
+}
+
+function initChat() {
+  document.getElementById("chat-toggle").addEventListener("click", toggleChatPanel);
+  document.getElementById("chat-close").addEventListener("click", closeChatPanel);
+  document.getElementById("chat-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const input = document.getElementById("chat-input");
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = "";
+    input.style.height = "auto";
+    sendChatMessage(text);
+  });
+  document.getElementById("chat-new").addEventListener("click", newChat);
+  document.getElementById("chat-stop").addEventListener("click", stopChat);
+  document.getElementById("chat-input").addEventListener("input", function() {
+    this.style.height = "auto";
+    this.style.height = Math.min(this.scrollHeight, 200) + "px";
+  });
+  document.getElementById("chat-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      document.getElementById("chat-form").dispatchEvent(new Event("submit"));
+    }
+  });
+  loadChatSession();
+  showChatSuggestions();
+  fetchChatConfig();
 }
 
 function init() {
@@ -449,7 +1158,7 @@ function init() {
     const daysBack = document.querySelector('input[name="days_back"]:checked');
     if (days) state.days = Number(days.value);
     if (daysBack) state.daysBack = Number(daysBack.value);
-    load();
+    if (state.route.view === "dashboard") load();
   });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden || state.inFlight) return;
@@ -457,8 +1166,10 @@ function init() {
     if (secs <= 0) return;
     if (Date.now() - state.lastFetch >= (secs - 1) * 1000) load();
   });
+  window.addEventListener("hashchange", loadRoute);
   setInterval(updateStatus, 30000);
-  load();
+  initChat();
+  loadRoute();
 }
 
 init();

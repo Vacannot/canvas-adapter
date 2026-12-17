@@ -1,1 +1,26 @@
-{}
+{
+  "course_id": 102,
+  "course": "BWV210",
+  "course_name": "Intro to Basket Weaving",
+  "id": 2,
+  "title": "Field trip to the campus willow farm",
+  "posted_at": "2026-12-16T14:30:00Z",
+  "author": "Dr. Wicker",
+  "message_html": "<p>Dear students,</p><p>We will visit the campus willow farm on <strong>Friday, December 20th</strong> at 9:00 AM. This field trip is a required component of the course and will count toward your participation grade.</p><p>Please <em>wear boots and bring a packed lunch</em>. The farm paths can be muddy this time of year. We'll meet at the main gate of the agricultural building (Building 12) at 8:45 AM sharp.</p><p>We'll cover:</p><ul><li>Willow species identification</li><li>Harvesting techniques for different basket styles</li><li>Sustainable coppicing practices</li></ul><p>If you have any accessibility concerns, please contact me by Wednesday so we can make appropriate arrangements.</p><p>See you there!</p><p>— Dr. Wicker</p>",
+  "attachments": [
+    {
+      "id": 6,
+      "display_name": "willow_farm_map.pdf",
+      "size": 512000,
+      "content_type": "application/pdf",
+      "url": "/api/file/6"
+    },
+    {
+      "id": 7,
+      "display_name": "species_guide.pdf",
+      "size": 1048576,
+      "content_type": "application/pdf",
+      "url": "/api/file/7"
+    }
+  ]
+}
